@@ -17,6 +17,8 @@ import tempfile
 from pathlib import Path
 
 from PySide6.QtCore import (
+    QPointF,
+    QRectF,
     QSize,
     Qt,
     QThread,
@@ -26,8 +28,11 @@ from PySide6.QtGui import (
     QColor,
     QFont,
     QIcon,
+    QPainter,
     QPalette,
     QPixmap,
+    QTransform,
+    QWheelEvent,
 )
 from PySide6.QtWidgets import (
     QAbstractItemView,
@@ -38,6 +43,9 @@ from PySide6.QtWidgets import (
     QDialogButtonBox,
     QFileDialog,
     QFrame,
+    QGraphicsPixmapItem,
+    QGraphicsScene,
+    QGraphicsView,
     QGroupBox,
     QHBoxLayout,
     QLabel,
@@ -92,6 +100,15 @@ STEP_MODULE = {
     "crop_portrait": "image_cropper.pipeline.crop_cutout",
     "deglow": "image_cropper.pipeline.deglow",
     "center": "image_cropper.pipeline.finalize_cutout",
+}
+# Short labels for the step strip in the viewer toolbar
+STEP_SHORT = {
+    "align": "Align",
+    "crop_face": "Crop",
+    "remove_bg": "Remove BG",
+    "crop_portrait": "Portrait",
+    "deglow": "Deglow",
+    "center": "Center",
 }
 
 STATUS_PENDING = "pending"
@@ -180,6 +197,7 @@ class PipelineWorker(QThread):
         session_dir: Path,
         chin_pixels: int,
         show_debug: bool,
+        canvas_size: str = "auto",
         parent=None,
     ):
         super().__init__(parent)
@@ -188,6 +206,7 @@ class PipelineWorker(QThread):
         self.session_dir = session_dir
         self.chin_pixels = chin_pixels
         self.show_debug = show_debug
+        self.canvas_size = canvas_size
         self._cancelled = False
 
     def cancel(self):
@@ -284,7 +303,7 @@ class PipelineWorker(QThread):
         elif step == "deglow":
             cmd = base_cmd + [str(tmp_in), str(out_dir), "--overwrite"]
         elif step == "center":
-            cmd = base_cmd + [str(tmp_in), str(out_dir)]
+            cmd = base_cmd + [str(tmp_in), str(out_dir), "--canvas-size", self.canvas_size]
         else:
             return False, None, None
 
@@ -503,50 +522,137 @@ class ImageListItem(QListWidgetItem):
         self.setToolTip(self.entry.name)
 
 
-# ── preview widget ─────────────────────────────────────────────────────────────
-class ImagePreview(QLabel):
-    """QLabel that scales a QPixmap to fill its current size while preserving aspect ratio.
+# ── interactive image canvas ───────────────────────────────────────────────────
+_CHECKER_TILE_SIZE = 16  # pixels per checker square
 
-    Call ``set_image(path)`` to load a new image.  The pixmap is re-scaled
-    automatically on every ``resizeEvent`` so the preview always fills the
-    available space without cropping.
+
+class ImageCanvas(QGraphicsView):
+    """Zoomable, pannable image viewer with switchable backgrounds.
+
+    Backgrounds: "dark" (#1a1a1a), "light" (#f0f0f0), "checker" (grey
+    checkerboard — standard transparency indicator).
+
+    Zoom via scroll wheel (or Ctrl+scroll); pan via click-drag.
     """
 
-    def __init__(self):
-        super().__init__()
-        self.setAlignment(Qt.AlignmentFlag.AlignCenter)
+    zoom_changed = Signal(float)
+
+    # Background colours for the two checker colours
+    _CHECKER_A = QColor("#808080")
+    _CHECKER_B = QColor("#b0b0b0")
+    _BG_DARK = QColor("#1a1a1a")
+    _BG_LIGHT = QColor("#f0f0f0")
+
+    def __init__(self, parent=None):
+        scene = QGraphicsScene()
+        super().__init__(scene, parent)
+
+        self._pixmap_item = QGraphicsPixmapItem()
+        self._pixmap_item.setTransformationMode(Qt.TransformationMode.SmoothTransformation)
+        scene.addItem(self._pixmap_item)
+
+        self._bg_mode = "dark"
+        self._has_image = False
+
+        self.setDragMode(QGraphicsView.DragMode.ScrollHandDrag)
+        self.setTransformationAnchor(QGraphicsView.ViewportAnchor.AnchorUnderMouse)
+        self.setResizeAnchor(QGraphicsView.ViewportAnchor.AnchorViewCenter)
+        self.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
         self.setMinimumSize(300, 300)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
-        self.setStyleSheet("background: #1a1a1a; border-radius: 6px;")
-        self._pixmap: QPixmap | None = None
-        self.setText("No image selected")
-        self.setStyleSheet("background: #1a1a1a; color: #555; border-radius: 6px; font-size: 14px;")
+        self.setStyleSheet("border: none;")
+        self._update_bg_brush()
 
-    def set_image(self, path: Path | None):
+    # ── public API ─────────────────────────────────────────────────────────────
+
+    def set_image(self, path: Path | None) -> None:
         if path is None or not path.exists():
-            self._pixmap = None
-            self.setText("No image")
+            self._pixmap_item.setPixmap(QPixmap())
+            self._has_image = False
+            self.scene().setSceneRect(QRectF(0, 0, 300, 300))
+            self.viewport().update()
             return
         px = QPixmap(str(path))
         if px.isNull():
-            self.setText(f"Cannot load\n{path.name}")
+            self._pixmap_item.setPixmap(QPixmap())
+            self._has_image = False
             return
-        self._pixmap = px
-        self._fit()
+        self._pixmap_item.setPixmap(px)
+        self._has_image = True
+        self.scene().setSceneRect(QRectF(px.rect()))
+        self.fit_view()
 
-    def resizeEvent(self, event):
-        super().resizeEvent(event)
-        self._fit()
+    def set_background(self, mode: str) -> None:
+        self._bg_mode = mode
+        self._update_bg_brush()
+        self.viewport().update()
 
-    def _fit(self):
-        if self._pixmap:
-            scaled = self._pixmap.scaled(
-                self.size(),
-                Qt.AspectRatioMode.KeepAspectRatio,
-                Qt.TransformationMode.SmoothTransformation,
-            )
-            self.setPixmap(scaled)
-            self.setText("")
+    def fit_view(self) -> None:
+        if not self._has_image:
+            return
+        self.fitInView(self._pixmap_item, Qt.AspectRatioMode.KeepAspectRatio)
+        self.zoom_changed.emit(self._current_zoom())
+
+    def zoom_to(self, factor: float) -> None:
+        factor = max(0.05, min(32.0, factor))
+        self.setTransform(self._scale_transform(factor))
+        self.zoom_changed.emit(factor)
+
+    def zoom_in(self) -> None:
+        self.zoom_to(self._current_zoom() * 1.25)
+
+    def zoom_out(self) -> None:
+        self.zoom_to(self._current_zoom() * 0.8)
+
+    def image_size(self) -> tuple[int, int] | None:
+        px = self._pixmap_item.pixmap()
+        if px.isNull():
+            return None
+        return px.width(), px.height()
+
+    # ── events ─────────────────────────────────────────────────────────────────
+
+    def wheelEvent(self, event: QWheelEvent) -> None:
+        delta = event.angleDelta().y()
+        if delta > 0:
+            self.zoom_to(self._current_zoom() * 1.15)
+        elif delta < 0:
+            self.zoom_to(self._current_zoom() / 1.15)
+
+    def drawBackground(self, painter: QPainter, rect) -> None:
+        if self._bg_mode == "checker":
+            t = _CHECKER_TILE_SIZE
+            left = int(rect.left()) - (int(rect.left()) % t)
+            top = int(rect.top()) - (int(rect.top()) % t)
+            x = left
+            while x < rect.right():
+                y = top
+                while y < rect.bottom():
+                    colour = self._CHECKER_A if ((x // t + y // t) % 2 == 0) else self._CHECKER_B
+                    painter.fillRect(x, y, t, t, colour)
+                    y += t
+                x += t
+        else:
+            painter.fillRect(rect, self._bg_mode == "dark" and self._BG_DARK or self._BG_LIGHT)
+
+    # ── internals ──────────────────────────────────────────────────────────────
+
+    def _current_zoom(self) -> float:
+        return self.transform().m11()
+
+    @staticmethod
+    def _scale_transform(factor: float) -> QTransform:
+        return QTransform.fromScale(factor, factor)
+
+    def _update_bg_brush(self) -> None:
+        if self._bg_mode == "checker":
+            self.setBackgroundBrush(Qt.BrushStyle.NoBrush)
+        elif self._bg_mode == "light":
+            self.setBackgroundBrush(self._BG_LIGHT)
+        else:
+            self.setBackgroundBrush(self._BG_DARK)
 
 
 # ── step row widget ────────────────────────────────────────────────────────────
@@ -601,7 +707,7 @@ class MainWindow(QMainWindow):
             outputs created at startup and deleted on window close.
         _worker (PipelineWorker | None): Currently running pipeline worker.
         _current_entry (ImageEntry | None): Image selected in the list.
-        _preview_mode (str): One of ``"original"``, ``"debug"``, ``"output"``.
+        _preview_source (str): ``"original"`` or any step name from STEPS.
     """
 
     def __init__(self):
@@ -617,7 +723,10 @@ class MainWindow(QMainWindow):
         self._download_worker: DownloadWorker | None = None
         self._last_collection_url: str = ""  # last manually-entered collection URL
         self._current_entry: ImageEntry | None = None
-        self._preview_mode = "original"  # original | debug | output
+        self._preview_source: str = "original"  # "original" or a step name from STEPS
+        self._canvas_bg_modes = ("dark", "light", "checker")
+        self._canvas_bg_mode_idx = 0
+        self._canvas: ImageCanvas  # assigned in _build_preview_area
 
         self._setup_ui()
         self._apply_dark_theme()
@@ -756,34 +865,90 @@ class MainWindow(QMainWindow):
         container = QWidget()
         layout = QVBoxLayout(container)
         layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(4)
+        layout.setSpacing(3)
 
-        # Tab-like buttons for preview mode
-        btn_row = QHBoxLayout()
-        btn_row.setSpacing(2)
+        # ── Row 1: step strip ──────────────────────────────────────────────────
+        strip_row = QHBoxLayout()
+        strip_row.setSpacing(2)
 
-        self._prev_btns: dict[str, QPushButton] = {}
-        for mode, label in [
-            ("original", "Original"),
-            ("debug", "Debug (Align)"),
-            ("output", "Latest Output"),
-        ]:
-            btn = QPushButton(label)
+        self._step_btns: dict[str, QPushButton] = {}
+
+        orig_btn = QPushButton("Original")
+        orig_btn.setCheckable(True)
+        orig_btn.setChecked(True)
+        orig_btn.setFixedHeight(24)
+        orig_btn.clicked.connect(lambda: self._set_preview_source("original"))
+        strip_row.addWidget(orig_btn)
+        self._step_btns["original"] = orig_btn
+
+        for step in STEPS:
+            short = STEP_SHORT[step]
+            btn = QPushButton(f"○ {short}")
             btn.setCheckable(True)
-            btn.setChecked(mode == "original")
-            btn.clicked.connect(lambda checked, m=mode: self._set_preview_mode(m))
-            btn_row.addWidget(btn)
-            self._prev_btns[mode] = btn
+            btn.setChecked(False)
+            btn.setEnabled(False)
+            btn.setFixedHeight(24)
+            btn.clicked.connect(lambda checked, s=step: self._set_preview_source(s))
+            strip_row.addWidget(btn)
+            self._step_btns[step] = btn
 
-        btn_row.addStretch()
+        strip_row.addStretch()
+        layout.addLayout(strip_row)
+
+        # ── Row 2: background + zoom controls ─────────────────────────────────
+        ctrl_row = QHBoxLayout()
+        ctrl_row.setSpacing(4)
+
+        self._bg_btn = QPushButton("BG: Dark")
+        self._bg_btn.setFixedHeight(24)
+        self._bg_btn.setFixedWidth(80)
+        self._bg_btn.setToolTip("Cycle background: Dark → Light → Checker")
+        self._bg_btn.clicked.connect(self._cycle_background)
+        ctrl_row.addWidget(self._bg_btn)
+
+        ctrl_row.addSpacing(6)
+
+        zoom_out_btn = QPushButton("−")
+        zoom_out_btn.setFixedSize(26, 24)
+        zoom_out_btn.setToolTip("Zoom out")
+        zoom_out_btn.clicked.connect(lambda: self._canvas.zoom_out())
+        ctrl_row.addWidget(zoom_out_btn)
+
+        zoom_in_btn = QPushButton("+")
+        zoom_in_btn.setFixedSize(26, 24)
+        zoom_in_btn.setToolTip("Zoom in")
+        zoom_in_btn.clicked.connect(lambda: self._canvas.zoom_in())
+        ctrl_row.addWidget(zoom_in_btn)
+
+        fit_btn = QPushButton("Fit")
+        fit_btn.setFixedSize(36, 24)
+        fit_btn.setToolTip("Fit image to window")
+        fit_btn.clicked.connect(lambda: self._canvas.fit_view())
+        ctrl_row.addWidget(fit_btn)
+
+        one_to_one_btn = QPushButton("1:1")
+        one_to_one_btn.setFixedSize(36, 24)
+        one_to_one_btn.setToolTip("View at 100% (actual pixels)")
+        one_to_one_btn.clicked.connect(lambda: self._canvas.zoom_to(1.0))
+        ctrl_row.addWidget(one_to_one_btn)
+
+        self._zoom_label = QLabel("100%")
+        self._zoom_label.setFixedWidth(46)
+        self._zoom_label.setStyleSheet("color: #888; font-size: 11px;")
+        ctrl_row.addWidget(self._zoom_label)
+
+        ctrl_row.addStretch()
+
         self._preview_name_label = QLabel("")
         self._preview_name_label.setStyleSheet("color: #888; font-size: 11px;")
-        btn_row.addWidget(self._preview_name_label)
+        ctrl_row.addWidget(self._preview_name_label)
 
-        layout.addLayout(btn_row)
+        layout.addLayout(ctrl_row)
 
-        self._preview = ImagePreview()
-        layout.addWidget(self._preview, 1)
+        # ── Canvas ─────────────────────────────────────────────────────────────
+        self._canvas = ImageCanvas()
+        self._canvas.zoom_changed.connect(self._on_zoom_changed)
+        layout.addWidget(self._canvas, 1)
 
         return container
 
@@ -818,6 +983,21 @@ class MainWindow(QMainWindow):
                 self._chin_spin.setFixedWidth(60)
                 self._chin_spin.setToolTip("Output pixels (at 250×250) included below the chin")
                 indent.addWidget(self._chin_spin)
+                indent.addStretch()
+                layout.addLayout(indent)
+
+            if step == "center":
+                indent = QHBoxLayout()
+                indent.setContentsMargins(20, 0, 0, 4)
+                indent.addWidget(QLabel("Canvas:"))
+                self._canvas_size_combo = QComboBox()
+                self._canvas_size_combo.addItem("Auto (180 or 250)", "auto")
+                self._canvas_size_combo.addItem("Always 250×250", "250")
+                self._canvas_size_combo.addItem("Always 180×180", "180")
+                self._canvas_size_combo.setToolTip(
+                    "Auto: uses 180×180 when the face content fits there, 250×250 otherwise"
+                )
+                indent.addWidget(self._canvas_size_combo)
                 indent.addStretch()
                 layout.addLayout(indent)
 
@@ -1019,7 +1199,7 @@ class MainWindow(QMainWindow):
         self._entries.clear()
         self._image_list.clear()
         self._current_entry = None
-        self._preview.set_image(None)
+        self._canvas.set_image(None)
         self._image_count_label.setText("0 images")
         self._preview_name_label.setText("")
 
@@ -1057,34 +1237,71 @@ class MainWindow(QMainWindow):
     def _on_image_selected(self, current: QListWidgetItem, _prev):
         if not isinstance(current, ImageListItem):
             self._current_entry = None
+            self._update_step_strip(None)
             return
         self._current_entry = current.entry
+        self._update_step_strip(current.entry)
         self._update_preview()
         self._update_step_statuses()
         self._refresh_submit_btn()
 
-    def _set_preview_mode(self, mode: str):
-        self._preview_mode = mode
-        for m, btn in self._prev_btns.items():
-            btn.setChecked(m == mode)
+    def _set_preview_source(self, source: str) -> None:
+        self._preview_source = source
+        for key, btn in self._step_btns.items():
+            btn.setChecked(key == source)
         self._update_preview()
 
-    def _update_preview(self):
+    def _cycle_background(self) -> None:
+        self._canvas_bg_mode_idx = (self._canvas_bg_mode_idx + 1) % len(self._canvas_bg_modes)
+        mode = self._canvas_bg_modes[self._canvas_bg_mode_idx]
+        self._canvas.set_background(mode)
+        labels = {"dark": "BG: Dark", "light": "BG: Light", "checker": "BG: Checker"}
+        self._bg_btn.setText(labels[mode])
+
+    def _on_zoom_changed(self, factor: float) -> None:
+        self._zoom_label.setText(f"{int(factor * 100)}%")
+
+    def _update_step_strip(self, entry: ImageEntry | None) -> None:
+        for step, btn in self._step_btns.items():
+            if step == "original":
+                btn.setEnabled(True)
+                continue
+            has_output = entry is not None and step in entry.outputs
+            btn.setEnabled(has_output)
+            if entry is not None:
+                s = entry.statuses.get(step, STATUS_PENDING)
+                icon = STATUS_ICON[s]
+                color = STATUS_COLOR[s]
+                short = STEP_SHORT[step]
+                btn.setText(f"{icon} {short}")
+                btn.setStyleSheet(
+                    f"QPushButton {{ color: {color}; }}"
+                    "QPushButton:checked { color: #7ec8f0; }"
+                    "QPushButton:disabled { color: #555; }"
+                )
+            else:
+                btn.setText(f"○ {STEP_SHORT[step]}")
+                btn.setStyleSheet("")
+
+    def _update_preview(self) -> None:
         entry = self._current_entry
         if entry is None:
-            self._preview.set_image(None)
+            self._canvas.set_image(None)
             self._preview_name_label.setText("")
             return
 
-        if self._preview_mode == "original":
-            path = entry.original
-        elif self._preview_mode == "debug":
-            path = entry.debug_align or entry.original
-        else:  # output
-            path = entry.latest_output()
+        if self._preview_source == "original":
+            path: Path | None = entry.original
+        else:
+            path = entry.outputs.get(self._preview_source) or entry.original
 
-        self._preview.set_image(path)
-        self._preview_name_label.setText(path.name if path else "")
+        self._canvas.set_image(path)
+        if path is not None:
+            size = self._canvas.image_size()
+            dim = f"  {size[0]}×{size[1]}" if size else ""
+            self._preview_name_label.setText(f"{path.name}{dim}")
+        else:
+            self._preview_name_label.setText("")
 
     def _update_step_statuses(self):
         entry = self._current_entry
@@ -1142,6 +1359,7 @@ class MainWindow(QMainWindow):
 
         chin = self._chin_spin.value()
         debug = self._debug_check.isChecked()
+        canvas_size = self._canvas_size_combo.currentData()
 
         self._worker = PipelineWorker(
             entries=entries,
@@ -1149,6 +1367,7 @@ class MainWindow(QMainWindow):
             session_dir=self._session_dir,
             chin_pixels=chin,
             show_debug=debug,
+            canvas_size=canvas_size,
         )
         self._worker.log.connect(self._log_msg)
         self._worker.progress.connect(self._on_progress)
@@ -1177,12 +1396,10 @@ class MainWindow(QMainWindow):
         if entry:
             self._refresh_item(entry)
             if entry is self._current_entry:
+                self._update_step_strip(entry)
                 self._update_step_statuses()
                 self._refresh_submit_btn()
-                if status == STATUS_DONE and (
-                    self._preview_mode == "output"
-                    or (step == "align" and self._preview_mode == "debug" and entry.debug_align)
-                ):
+                if status == STATUS_DONE and self._preview_source == step:
                     self._update_preview()
 
     def _on_worker_finished(self):
