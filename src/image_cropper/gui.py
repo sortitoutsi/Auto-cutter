@@ -132,6 +132,39 @@ STATUS_COLOR = {
     STATUS_ERROR: "#f44336",
 }
 
+# ── image type categorization ──────────────────────────────────────────────────
+IMG_TYPE_TRANSPARENT = "transparent"
+IMG_TYPE_NON_TRANSPARENT = "non_transparent"
+IMG_TYPE_FINAL = "final"
+
+IMG_TYPE_LABELS = {
+    IMG_TYPE_TRANSPARENT: "Transparent Source",
+    IMG_TYPE_NON_TRANSPARENT: "Non-transparent Source",
+    IMG_TYPE_FINAL: "Final Cutout",
+}
+
+IMG_TYPE_BADGE = {
+    IMG_TYPE_TRANSPARENT: "[T]",
+    IMG_TYPE_NON_TRANSPARENT: "[N]",
+    IMG_TYPE_FINAL: "[★]",
+}
+
+# Steps that transparent-source images can skip (already have no background)
+TRANSPARENT_SKIP_STEPS = frozenset({"align", "crop_face", "remove_bg"})
+
+
+def _detect_image_type(path: Path) -> str:
+    """Auto-detect image type: transparent if image has an alpha channel."""
+    try:
+        from PIL import Image as PilImage  # noqa: PLC0415
+        with PilImage.open(path) as img:
+            has_alpha = img.mode in ("RGBA", "LA") or (
+                img.mode == "P" and "transparency" in img.info
+            )
+        return IMG_TYPE_TRANSPARENT if has_alpha else IMG_TYPE_NON_TRANSPARENT
+    except Exception:
+        return IMG_TYPE_NON_TRANSPARENT
+
 
 # ── image entry ────────────────────────────────────────────────────────────────
 class ImageEntry:
@@ -147,10 +180,18 @@ class ImageEntry:
     def __init__(self, path: Path):
         self.original = path
         self.name = path.name
+        self.image_type: str = _detect_image_type(path)
         # step output paths (set after each step runs)
         self.outputs: dict[str, Path] = {}
-        # step statuses
-        self.statuses: dict[str, str] = dict.fromkeys(STEPS, STATUS_PENDING)
+        # step statuses — transparent images pre-mark skippable steps
+        self.statuses: dict[str, str] = {
+            s: (
+                STATUS_SKIPPED
+                if s in TRANSPARENT_SKIP_STEPS and self.image_type == IMG_TYPE_TRANSPARENT
+                else STATUS_PENDING
+            )
+            for s in STEPS
+        }
         # align debug image path
         self.debug_align: Path | None = None
 
@@ -226,6 +267,20 @@ class PipelineWorker(QThread):
             for entry in self.entries:
                 if self._cancelled:
                     break
+
+                # Skip steps not applicable to this image type
+                if entry.image_type == IMG_TYPE_FINAL:
+                    entry.statuses[step] = STATUS_SKIPPED
+                    self.image_step_done.emit(entry.name, step, STATUS_SKIPPED)
+                    done += 1
+                    self.progress.emit(done, total)
+                    continue
+                if entry.image_type == IMG_TYPE_TRANSPARENT and step in TRANSPARENT_SKIP_STEPS:
+                    entry.statuses[step] = STATUS_SKIPPED
+                    self.image_step_done.emit(entry.name, step, STATUS_SKIPPED)
+                    done += 1
+                    self.progress.emit(done, total)
+                    continue
 
                 # Determine input for this step.
                 # Walk backward through all earlier steps to find the most
@@ -512,14 +567,18 @@ class ImageListItem(QListWidgetItem):
         self._update()
 
     def _update(self):
-        # Build status string
         parts = []
         for step in STEPS:
             s = self.entry.statuses.get(step, STATUS_PENDING)
             parts.append(STATUS_ICON[s])
         status_str = " ".join(parts)
-        self.setText(f"{self.entry.name}\n{status_str}")
-        self.setToolTip(self.entry.name)
+        badge = IMG_TYPE_BADGE.get(self.entry.image_type, "")
+        self.setText(f"{badge} {self.entry.name}\n{status_str}")
+        self.setToolTip(f"{self.entry.name} — {IMG_TYPE_LABELS.get(self.entry.image_type, '')}")
+        if self.entry.image_type == IMG_TYPE_FINAL:
+            self.setForeground(QColor("#f0c040"))
+        else:
+            self.setForeground(QColor("#cccccc"))
 
 
 # ── interactive image canvas ───────────────────────────────────────────────────
@@ -623,19 +682,25 @@ class ImageCanvas(QGraphicsView):
 
     def drawBackground(self, painter: QPainter, rect) -> None:
         if self._bg_mode == "checker":
-            t = _CHECKER_TILE_SIZE
-            left = int(rect.left()) - (int(rect.left()) % t)
-            top = int(rect.top()) - (int(rect.top()) % t)
-            x = left
-            while x < rect.right():
-                y = top
-                while y < rect.bottom():
-                    colour = self._CHECKER_A if ((x // t + y // t) % 2 == 0) else self._CHECKER_B
-                    painter.fillRect(x, y, t, t, colour)
-                    y += t
-                x += t
+            # Fill full view with dark, then draw checker only inside the image bounds
+            painter.fillRect(rect, self._BG_DARK)
+            image_rect = self.scene().sceneRect()
+            if not image_rect.isEmpty():
+                t = _CHECKER_TILE_SIZE
+                left = int(image_rect.left()) - (int(image_rect.left()) % t)
+                top = int(image_rect.top()) - (int(image_rect.top()) % t)
+                x = left
+                while x < image_rect.right():
+                    y = top
+                    while y < image_rect.bottom():
+                        colour = self._CHECKER_A if ((x // t + y // t) % 2 == 0) else self._CHECKER_B
+                        cell = QRectF(x, y, t, t).intersected(image_rect)
+                        if not cell.isEmpty():
+                            painter.fillRect(cell, colour)
+                        y += t
+                    x += t
         else:
-            painter.fillRect(rect, self._bg_mode == "dark" and self._BG_DARK or self._BG_LIGHT)
+            painter.fillRect(rect, self._BG_DARK if self._bg_mode == "dark" else self._BG_LIGHT)
 
     # ── internals ──────────────────────────────────────────────────────────────
 
@@ -858,6 +923,22 @@ class MainWindow(QMainWindow):
         self._image_list.setAcceptDrops(True)
         self._image_list.setIconSize(QSize(48, 48))
         layout.addWidget(self._image_list)
+
+        # Type selector for the selected image
+        type_row = QHBoxLayout()
+        type_row.setContentsMargins(0, 2, 0, 0)
+        type_row.addWidget(QLabel("Type:"))
+        self._type_combo = QComboBox()
+        for key in (IMG_TYPE_NON_TRANSPARENT, IMG_TYPE_TRANSPARENT, IMG_TYPE_FINAL):
+            self._type_combo.addItem(IMG_TYPE_LABELS[key], key)
+        self._type_combo.setEnabled(False)
+        self._type_combo.setToolTip(
+            "Transparent Source: skips align/crop/remove-BG steps.\n"
+            "Final Cutout: skips all pipeline steps."
+        )
+        self._type_combo.currentIndexChanged.connect(self._on_type_changed)
+        type_row.addWidget(self._type_combo, 1)
+        layout.addLayout(type_row)
 
         self._image_count_label = QLabel("0 images")
         self._image_count_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -1207,6 +1288,7 @@ class MainWindow(QMainWindow):
         self._canvas.set_image(None)
         self._image_count_label.setText("0 images")
         self._preview_name_label.setText("")
+        self._type_combo.setEnabled(False)
 
     def _refresh_list(self):
         self._image_list.clear()
@@ -1243,12 +1325,36 @@ class MainWindow(QMainWindow):
         if not isinstance(current, ImageListItem):
             self._current_entry = None
             self._update_step_strip(None)
+            self._type_combo.setEnabled(False)
             return
         self._current_entry = current.entry
         self._update_step_strip(current.entry)
         self._update_preview()
         self._update_step_statuses()
         self._refresh_submit_btn()
+        # Sync type combo without triggering _on_type_changed
+        self._type_combo.blockSignals(True)
+        idx = self._type_combo.findData(current.entry.image_type)
+        if idx >= 0:
+            self._type_combo.setCurrentIndex(idx)
+        self._type_combo.setEnabled(True)
+        self._type_combo.blockSignals(False)
+
+    def _on_type_changed(self, _index: int) -> None:
+        if self._current_entry is None:
+            return
+        new_type = self._type_combo.currentData()
+        self._current_entry.image_type = new_type
+        # Reset only pending/skipped statuses — don't overwrite already-run steps
+        for step in STEPS:
+            if self._current_entry.statuses[step] in (STATUS_PENDING, STATUS_SKIPPED):
+                should_skip = new_type == IMG_TYPE_FINAL or (
+                    new_type == IMG_TYPE_TRANSPARENT and step in TRANSPARENT_SKIP_STEPS
+                )
+                self._current_entry.statuses[step] = STATUS_SKIPPED if should_skip else STATUS_PENDING
+        self._refresh_item(self._current_entry)
+        self._update_step_strip(self._current_entry)
+        self._update_step_statuses()
 
     def _set_preview_source(self, source: str) -> None:
         self._preview_source = source
@@ -1415,17 +1521,28 @@ class MainWindow(QMainWindow):
         self._refresh_submit_btn()
         self._update_preview()
 
-        # Copy final deglow outputs to the configured output dir
+        # Copy final outputs to output_dir/final/
         out_dir = Path(self._output_edit.text())
+        final_dir = out_dir / "final"
         copied = 0
         for entry in self._entries:
             src = entry.outputs.get("center") or entry.outputs.get("deglow")
             if src and src.exists():
-                out_dir.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(src, out_dir / src.name)
+                final_dir.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(src, final_dir / src.name)
+                # Mark entry as final cutout now that it's been processed
+                entry.image_type = IMG_TYPE_FINAL
+                self._refresh_item(entry)
                 copied += 1
         if copied:
-            self._log_msg(f"Copied {copied} final image(s) to {out_dir}")
+            self._log_msg(f"Copied {copied} final image(s) to {final_dir}")
+            # Sync type combo if the selected entry's type changed
+            if self._current_entry is not None:
+                self._type_combo.blockSignals(True)
+                idx = self._type_combo.findData(self._current_entry.image_type)
+                if idx >= 0:
+                    self._type_combo.setCurrentIndex(idx)
+                self._type_combo.blockSignals(False)
 
     # ── sortitoutsi download ───────────────────────────────────────────────────
 
