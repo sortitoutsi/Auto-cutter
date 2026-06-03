@@ -544,12 +544,12 @@ class ImageCanvas(QGraphicsView):
     _BG_LIGHT = QColor("#f0f0f0")
 
     def __init__(self, parent=None):
-        scene = QGraphicsScene()
-        super().__init__(scene, parent)
+        self._scene = QGraphicsScene()  # must be an attribute — local var gets GC'd
+        super().__init__(self._scene, parent)
 
         self._pixmap_item = QGraphicsPixmapItem()
         self._pixmap_item.setTransformationMode(Qt.TransformationMode.SmoothTransformation)
-        scene.addItem(self._pixmap_item)
+        self._scene.addItem(self._pixmap_item)
 
         self._bg_mode = "dark"
         self._has_image = False
@@ -645,6 +645,11 @@ class ImageCanvas(QGraphicsView):
     @staticmethod
     def _scale_transform(factor: float) -> QTransform:
         return QTransform.fromScale(factor, factor)
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        if self._has_image:
+            self.fit_view()
 
     def _update_bg_brush(self) -> None:
         if self._bg_mode == "checker":
