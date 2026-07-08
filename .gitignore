@@ -17,6 +17,10 @@ tmp_pipeline/
 cropped/
 output_transparent/
 
+# Local sample images (real downloads kept out of the repo and out of
+# `make benchmark`, which iterates benchmarks/golden/)
+benchmarks/local_samples/
+
 # A/B testing artefacts
 ab_testing/
 
@@ -28,6 +32,9 @@ ab_testing/
 
 # Claude Code settings
 .claude/
+
+# Local roadmaps (not tracked in repo)
+roadmaps/
 
 # macOS
 .DS_Store

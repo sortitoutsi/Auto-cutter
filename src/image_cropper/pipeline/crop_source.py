@@ -11,7 +11,7 @@ import sys
 from pathlib import Path
 
 import numpy as np
-from PIL import Image
+from PIL import Image, ImageDraw
 
 from image_cropper.errors import DetectionError, ImageCropperError
 from image_cropper.models import face_detector_path
@@ -64,7 +64,7 @@ def detect_face_opencv(image_rgb: np.ndarray) -> FaceBBox | None:
     import cv2
 
     gray = cv2.cvtColor(image_rgb, cv2.COLOR_RGB2GRAY)
-    cascade_path = cv2.data.haarcascades + "haarcascade_frontalface_default.xml"
+    cascade_path = cv2.data.haarcascades + "haarcascade_frontalface_default.xml"  # type: ignore[attr-defined]
     cascade = cv2.CascadeClassifier(cascade_path)
     faces = cascade.detectMultiScale(gray, scaleFactor=1.1, minNeighbors=5, minSize=(60, 60))
     if not len(faces):
@@ -139,7 +139,33 @@ def compute_crop_box(
     return left, top, right, bottom
 
 
-def process_image(input_path: Path, output_path: Path) -> bool:
+def _save_debug(
+    image: Image.Image,
+    face: FaceBBox,
+    crop_box: tuple[int, int, int, int],
+    debug_dir: Path,
+    stem: str,
+) -> None:
+    debug_dir.mkdir(parents=True, exist_ok=True)
+    img_rgb = image.convert("RGB")
+
+    face_img = img_rgb.copy()
+    draw = ImageDraw.Draw(face_img)
+    draw.rectangle(
+        (face.x, face.y, face.x + face.w - 1, face.y + face.h - 1),
+        outline=(255, 60, 60),
+        width=3,
+    )
+    face_img.save(debug_dir / f"{stem}_face_bbox.jpg", quality=90)
+
+    crop_img = img_rgb.copy()
+    draw2 = ImageDraw.Draw(crop_img)
+    left, top, right, bottom = crop_box
+    draw2.rectangle((left, top, right - 1, bottom - 1), outline=(60, 220, 60), width=3)
+    crop_img.save(debug_dir / f"{stem}_crop_box.jpg", quality=90)
+
+
+def process_image(input_path: Path, output_path: Path, debug_dir: Path | None = None) -> bool:
     """Detect a face in ``input_path`` and save a head+shoulders crop.
 
     Raises :class:`DetectionError` if no face is found.
@@ -159,6 +185,9 @@ def process_image(input_path: Path, output_path: Path) -> bool:
         f"  Face at ({face.x},{face.y}) {face.w}x{face.h}px  →  "
         f"crop ({box.left},{box.top}) {box.width}x{box.height}px"
     )
+
+    if debug_dir is not None:
+        _save_debug(image, face, (left, top, right, bottom), debug_dir, input_path.stem)
 
     cropped = image.crop(box.as_tuple())
 
@@ -190,10 +219,12 @@ def main() -> None:
         default="output/cropped",
         help="Output directory (default: output/cropped)",
     )
+    parser.add_argument("--debug", action="store_true", help="Save debug overlay images to <output_dir>/debug/")
     args = parser.parse_args()
 
     input_dir = Path(args.input_dir)
     output_dir = Path(args.output_dir)
+    debug_dir = output_dir / "debug" if args.debug else None
 
     if not input_dir.exists():
         print(f"Error: '{input_dir}' directory not found.", file=sys.stderr)
@@ -213,7 +244,7 @@ def main() -> None:
         out_path = output_dir / img_path.name
         print(f"Processing: {img_path.name}")
         try:
-            if process_image(img_path, out_path):
+            if process_image(img_path, out_path, debug_dir=debug_dir):
                 ok += 1
                 print(f"  Saved → {out_path}\n")
             else:

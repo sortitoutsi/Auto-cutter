@@ -10,7 +10,6 @@ import re
 from urllib.parse import urlparse
 
 import requests
-from bs4 import BeautifulSoup
 
 from image_cropper.errors import ValidationError
 
@@ -76,40 +75,3 @@ def get_session(cookie_str: str) -> requests.Session:
             name, _, value = part.partition("=")
             session.cookies.set(name.strip(), value.strip(), domain="sortitoutsi.net")
     return session
-
-
-def get_csrf_token(session: requests.Session, page_url: str) -> str:
-    """Fetch *page_url* and extract the Laravel CSRF token.
-
-    Tries (in order):
-    1. ``<meta name="csrf-token" content="...">``
-    2. ``<input name="_token" value="...">``
-
-    Raises :class:`ValidationError` if no token is found.
-    """
-    validate_sitsi_url(page_url)
-    resp = session.get(page_url, timeout=30)
-    resp.raise_for_status()
-    soup = BeautifulSoup(resp.text, "html.parser")
-
-    meta = soup.find("meta", attrs={"name": "csrf-token"})
-    if meta and meta.get("content"):
-        return str(meta["content"])
-
-    inp = soup.find("input", attrs={"name": "_token"})
-    if inp and inp.get("value"):
-        return str(inp["value"])
-
-    raise ValidationError(f"could not find CSRF token on {page_url}")
-
-
-def get_hidden_form_fields(soup: BeautifulSoup, form_selector: str = "form") -> dict[str, str]:
-    """Return all hidden input values from the first matching form."""
-    form = soup.select_one(form_selector)
-    if not form:
-        return {}
-    return {
-        inp["name"]: inp.get("value", "")
-        for inp in form.find_all("input", attrs={"type": "hidden"})
-        if inp.get("name")
-    }

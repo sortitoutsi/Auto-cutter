@@ -153,6 +153,8 @@ def predict_alpha(
     device: torch.device,
     tta_flip: bool,
     size: int,
+    debug_dir: Path | None = None,
+    debug_stem: str = "",
 ) -> torch.Tensor:
     """Run all models on the (padded) image, optionally with flip TTA. Returns alpha at padded resolution.
 
@@ -164,16 +166,26 @@ def predict_alpha(
     padded, _ = pad_to_square(image_rgb)
     acc: torch.Tensor | None = None
     count = 0
+    pass_idx = 0
     for model in model_list:
         a = predict_single(padded, model, device, flip=False, size=size)
+        if debug_dir is not None:
+            _save_alpha_debug(a, debug_dir, f"{debug_stem}_alpha_pass{pass_idx + 1}.png")
         acc = a if acc is None else acc + a
         count += 1
+        pass_idx += 1
         if tta_flip:
             a_flip = predict_single(padded, model, device, flip=True, size=size)
+            if debug_dir is not None:
+                _save_alpha_debug(a_flip, debug_dir, f"{debug_stem}_alpha_pass{pass_idx + 1}.png")
             acc = acc + a_flip
             count += 1
+            pass_idx += 1
     assert acc is not None and count > 0, "no models contributed to alpha — unreachable"
-    return acc / count
+    ensemble = acc / count
+    if debug_dir is not None:
+        _save_alpha_debug(ensemble, debug_dir, f"{debug_stem}_alpha_ensemble.png")
+    return ensemble
 
 
 def crop_padding(alpha: torch.Tensor, image_rgb: Image.Image) -> torch.Tensor:
@@ -297,6 +309,15 @@ def guided_refine(
 # ---------------------------------------------------------------------------
 
 
+def _save_alpha_debug(alpha: torch.Tensor, debug_dir: Path, filename: str) -> None:
+    debug_dir.mkdir(parents=True, exist_ok=True)
+    arr = (alpha.detach().cpu().float().numpy() * 255).round().astype(np.uint8)
+    # Resize to at most 512px on the long side for manageable file size
+    img = Image.fromarray(arr, mode="L")
+    img.thumbnail((512, 512), Image.LANCZOS)
+    img.save(debug_dir / filename, format="PNG")
+
+
 def apply_alpha(image_rgb: Image.Image, alpha_hw: torch.Tensor) -> Image.Image:
     w, h = image_rgb.size
     assert alpha_hw.shape == (h, w), f"alpha {tuple(alpha_hw.shape)} != image (H,W)=({h},{w})"
@@ -321,6 +342,7 @@ def process_image(
     refine_radius: int,
     refine_eps: float,
     input_size: int,
+    debug_dir: Path | None = None,
 ) -> None:
     """Remove the background from one image. Raises BackgroundRemovalError on failure."""
     image = Image.open(input_path)
@@ -330,10 +352,15 @@ def process_image(
     print(f"  Image: {w}x{h}")
 
     t0 = time.perf_counter()
-    alpha_lowres = predict_alpha(image, models, device, tta_flip=tta_flip, size=input_size)
+    alpha_lowres = predict_alpha(
+        image, models, device, tta_flip=tta_flip, size=input_size,
+        debug_dir=debug_dir, debug_stem=input_path.stem,
+    )
     alpha = crop_padding(alpha_lowres, image)
     if refine:
         alpha = guided_refine(alpha, image, device, radius=refine_radius, eps=refine_eps)
+    if debug_dir is not None:
+        _save_alpha_debug(alpha, debug_dir, f"{input_path.stem}_alpha_filtered.png")
     rgba = apply_alpha(image, alpha)
 
     output_path.parent.mkdir(parents=True, exist_ok=True)
@@ -381,11 +408,13 @@ def main() -> None:
     p.add_argument(
         "--overwrite", action="store_true", help="Re-process even if output already exists"
     )
+    p.add_argument("--debug", action="store_true", help="Save per-pass alpha maps to <output>/debug/")
     args = p.parse_args()
 
     try:
         input_dir = Path(args.input)
         output_dir = Path(args.output)
+        debug_dir = output_dir / "debug" if args.debug else None
         if not input_dir.exists():
             raise ValidationError(f"input directory not found: {input_dir}")
         output_dir.mkdir(parents=True, exist_ok=True)
@@ -435,6 +464,7 @@ def main() -> None:
                     refine_radius=args.refine_radius,
                     refine_eps=args.refine_eps,
                     input_size=args.input_size,
+                    debug_dir=debug_dir,
                 )
                 ok += 1
             except ImageCropperError as e:

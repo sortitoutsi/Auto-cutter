@@ -17,7 +17,6 @@ import tempfile
 from pathlib import Path
 
 from PySide6.QtCore import (
-    QPointF,
     QRectF,
     QSize,
     Qt,
@@ -55,6 +54,7 @@ from PySide6.QtWidgets import (
     QMainWindow,
     QProgressBar,
     QPushButton,
+    QScrollArea,
     QSizePolicy,
     QSpinBox,
     QSplitter,
@@ -64,14 +64,9 @@ from PySide6.QtWidgets import (
 )
 
 from image_cropper.errors import ValidationError
-from image_cropper.pipeline.download_queue import (
-    collect_collection_entries,
-    collect_image_entries,
-    guess_extension,
-    safe_filename,
-)
-from image_cropper.pipeline.submit_cutout import load_metadata, submit_cutout
-from image_cropper.sitsi_client import get_session, validate_cookie_string, validate_image_url
+from image_cropper.pipeline.submit_cutout import load_metadata
+from image_cropper.sitsi_api import SortitoutsiAPI
+from image_cropper.sitsi_client import validate_cookie_string
 
 # ── paths ──────────────────────────────────────────────────────────────────────
 PYTHON = sys.executable  # GUI must be launched from the same venv as the scripts
@@ -192,8 +187,10 @@ class ImageEntry:
             )
             for s in STEPS
         }
-        # align debug image path
-        self.debug_align: Path | None = None
+        # per-step debug images: step → sorted list of debug image paths
+        self.debug_images: dict[str, list[Path]] = {}
+        # approved for upload batches
+        self.approved: bool = False
 
     def latest_output(self) -> Path | None:
         """Most recent step output, or original."""
@@ -304,13 +301,11 @@ class PipelineWorker(QThread):
                 self.image_step_done.emit(entry.name, step, STATUS_RUNNING)
                 self.log.emit(f"  [{entry.name}]")
 
-                success, out_path, debug_path = self._run_step(step, in_path, step_out, entry)
+                success, out_path = self._run_step(step, in_path, step_out, entry)
 
                 if success and out_path and out_path.exists():
                     entry.outputs[step] = out_path
                     entry.statuses[step] = STATUS_DONE
-                    if debug_path:
-                        entry.debug_align = debug_path
                     self.image_step_done.emit(entry.name, step, STATUS_DONE)
                 elif success is None:
                     entry.statuses[step] = STATUS_SKIPPED
@@ -330,10 +325,9 @@ class PipelineWorker(QThread):
         in_path: Path,
         out_dir: Path,
         entry: ImageEntry,
-    ) -> tuple[bool | None, Path | None, Path | None]:
-        """Run one step for one image. Returns (success, out_path, debug_path)."""
+    ) -> tuple[bool | None, Path | None]:
+        """Run one step for one image. Returns (success, out_path)."""
         module = STEP_MODULE[step]
-        debug_path = None
 
         # Build expected output filename
         out_name = in_path.name if step in ("align", "crop_face") else in_path.stem + ".png"
@@ -344,23 +338,20 @@ class PipelineWorker(QThread):
         tmp_in = self._make_single_file_dir(in_path, step)
 
         base_cmd = [PYTHON, "-m", module]
+        debug_flag = ["--debug"] if self.show_debug else []
 
-        if step == "align":
-            cmd = base_cmd + [str(tmp_in), str(out_dir)]
-            if self.show_debug:
-                cmd.append("--debug")
-        elif step == "crop_face":
-            cmd = base_cmd + [str(tmp_in), str(out_dir)]
+        if step == "align" or step == "crop_face":
+            cmd = base_cmd + [str(tmp_in), str(out_dir)] + debug_flag
         elif step == "remove_bg":
-            cmd = base_cmd + ["--input", str(tmp_in), "--output", str(out_dir)]
+            cmd = base_cmd + ["--input", str(tmp_in), "--output", str(out_dir)] + debug_flag
         elif step == "crop_portrait":
-            cmd = base_cmd + [str(tmp_in), str(out_dir), "--chin-pixels", str(self.chin_pixels)]
+            cmd = base_cmd + [str(tmp_in), str(out_dir), "--chin-pixels", str(self.chin_pixels)] + debug_flag
         elif step == "deglow":
-            cmd = base_cmd + [str(tmp_in), str(out_dir), "--overwrite"]
+            cmd = base_cmd + [str(tmp_in), str(out_dir), "--overwrite"] + debug_flag
         elif step == "center":
-            cmd = base_cmd + [str(tmp_in), str(out_dir), "--canvas-size", self.canvas_size]
+            cmd = base_cmd + [str(tmp_in), str(out_dir), "--canvas-size", self.canvas_size] + debug_flag
         else:
-            return False, None, None
+            return False, None
 
         env = os.environ.copy()
 
@@ -381,33 +372,37 @@ class PipelineWorker(QThread):
                 shutil.rmtree(tmp_in, ignore_errors=True)
 
             if result.returncode != 0:
-                return False, None, None
+                return False, None
 
-            # For align, check debug
-            if step == "align" and self.show_debug:
-                debug_candidate = out_dir / "debug" / (in_path.stem + "_debug.jpg")
-                if debug_candidate.exists():
-                    debug_path = debug_candidate
+            # Collect any debug images produced for this step
+            if self.show_debug:
+                debug_dir = out_dir / "debug"
+                if debug_dir.exists():
+                    stem = in_path.stem
+                    debug_files = sorted(debug_dir.glob(f"{stem}_*.png"))
+                    debug_files += sorted(debug_dir.glob(f"{stem}_*.jpg"))
+                    if debug_files:
+                        entry.debug_images[step] = debug_files
 
             # Check if output was produced
             if out_path.exists():
-                return True, out_path, debug_path
+                return True, out_path
 
             # Sometimes output name differs (e.g. stem changes) — scan dir
             candidates = list(out_dir.glob(in_path.stem + "*"))
             candidates = [p for p in candidates if p.is_file() and "debug" not in p.parts]
             if candidates:
-                return True, candidates[0], debug_path
+                return True, candidates[0]
 
             # Script may have skipped the image legitimately
             self.log.emit("    (no output — image may have been skipped)")
-            return None, None, debug_path
+            return None, None
 
         except Exception as e:
             self.log.emit(f"    ERROR: {e}")
             if tmp_in and tmp_in.exists():
                 shutil.rmtree(tmp_in, ignore_errors=True)
-            return False, None, None
+            return False, None
 
     def _make_single_file_dir(self, in_path: Path, step: str) -> Path:
         """
@@ -447,8 +442,8 @@ class SubmitWorker(QThread):
 
     def run(self):
         try:
-            session = get_session(self.cookie_str)
-            result = submit_cutout(session, self.image_path, self.submission_id)
+            api = SortitoutsiAPI(self.cookie_str)
+            result = api.submit_cutout(self.image_path, self.submission_id)
             if result["ok"]:
                 msg = result["message"]
                 if result["submission_url"]:
@@ -487,63 +482,64 @@ class DownloadWorker(QThread):
         source_url: str,
         out_dir: Path,
         cookie_str: str = "",
+        skip: int = 0,
         parent=None,
     ):
         super().__init__(parent)
         self.source_url = source_url
         self.cookie_str = cookie_str
         self.out_dir = out_dir
+        self.skip = skip
 
     def run(self):
         import json
         import time
 
         try:
-            session = get_session(self.cookie_str)  # empty string → unauthenticated
+            cookie = self.cookie_str or "session=anonymous"
+            api = SortitoutsiAPI(cookie)
 
             is_queue = "/queue" in self.source_url
             if is_queue:
                 self.log.emit("Fetching queue…")
-                pairs = collect_image_entries(session, self.source_url)
+                pairs = api._scrape_queue(max_images=50, skip=self.skip)
             else:
                 self.log.emit("Scraping collection…")
-                pairs = collect_collection_entries(session, self.source_url)
+                pairs = api._scrape_collection(
+                    self.source_url, statuses={"pending", "in_progress"}, max_images=50
+                )
 
             if not pairs:
                 self.log.emit("  No downloadable source images found.")
                 self.finished.emit(0, str(self.out_dir))
                 return
 
-            entries = [p[0] for p in pairs]
-            metas = [p[1] for p in pairs]
-            self.log.emit(f"  Found {len(entries)} source image(s). Downloading…")
-            self.progress.emit(0, len(entries))
+            self.log.emit(f"  Found {len(pairs)} source image(s). Downloading…")
+            self.progress.emit(0, len(pairs))
             self.out_dir.mkdir(parents=True, exist_ok=True)
 
             ok = 0
-            for i, (entry, meta) in enumerate(zip(entries, metas, strict=True), 1):
+            for i, (entry, meta) in enumerate(pairs, 1):
                 url = entry["url"]
                 alt = entry["alt"]
-                try:
-                    validate_image_url(url)
-                    resp = session.get(url, timeout=60, stream=True)
-                    resp.raise_for_status()
-                    ext = guess_extension(url, resp.headers.get("Content-Type", ""))
-                    base = safe_filename(alt)
-                    filename = base if base.lower().endswith(ext.lower()) else base + ext
-                    dest = self.out_dir / filename
-                    if dest.exists():
-                        dest = self.out_dir / f"{Path(filename).stem}_{i}{ext}"
-                    with open(dest, "wb") as f:
-                        for chunk in resp.iter_content(8192):
-                            f.write(chunk)
-                    sidecar = dest.with_suffix(".sitsi.json")
-                    sidecar.write_text(json.dumps(meta, indent=2), encoding="utf-8")
-                    self.log.emit(f"  [{i}/{len(entries)}] {dest.name}")
+                from image_cropper.sitsi_api import _guess_extension, _safe_filename
+                ext = _guess_extension(url, "")
+                base = _safe_filename(alt)
+                filename = base if base.lower().endswith(ext.lower()) else base + ext
+                dest = self.out_dir / filename
+                if dest.exists():
+                    dest = self.out_dir / f"{Path(filename).stem}_{i}{ext}"
+
+                result = api.download_image(url, dest)
+                if result.ok and result.path:
+                    result.path.with_suffix(".sitsi.json").write_text(
+                        json.dumps(meta, indent=2), encoding="utf-8"
+                    )
+                    self.log.emit(f"  [{i}/{len(pairs)}] {result.path.name}")
                     ok += 1
-                except Exception as e:
-                    self.log.emit(f"  [{i}/{len(entries)}] ERROR {alt}: {e}")
-                self.progress.emit(i, len(entries))
+                else:
+                    self.log.emit(f"  [{i}/{len(pairs)}] ERROR {alt}: {result.message}")
+                self.progress.emit(i, len(pairs))
                 time.sleep(0.2)
 
             self.finished.emit(ok, str(self.out_dir))
@@ -577,8 +573,14 @@ class ImageListItem(QListWidgetItem):
         self.setToolTip(f"{self.entry.name} — {IMG_TYPE_LABELS.get(self.entry.image_type, '')}")
         if self.entry.image_type == IMG_TYPE_FINAL:
             self.setForeground(QColor("#f0c040"))
+            flags = self.flags() | Qt.ItemFlag.ItemIsUserCheckable
+            self.setFlags(flags)
+            self.setCheckState(
+                Qt.CheckState.Checked if self.entry.approved else Qt.CheckState.Unchecked
+            )
         else:
             self.setForeground(QColor("#cccccc"))
+            self.setFlags(self.flags() & ~Qt.ItemFlag.ItemIsUserCheckable)
 
 
 # ── interactive image canvas ───────────────────────────────────────────────────
@@ -725,6 +727,68 @@ class ImageCanvas(QGraphicsView):
             self.setBackgroundBrush(self._BG_DARK)
 
 
+# ── debug thumbnail strip ───────────────────────────────────────────────────────
+class DebugStrip(QScrollArea):
+    """Horizontal scrollable row of debug-image thumbnails for the selected pipeline step.
+
+    Clicking a thumbnail emits ``image_selected`` with the Path so the main
+    canvas can load it.
+    """
+
+    image_selected = Signal(Path)
+
+    _THUMB_SIZE = 64
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOn)
+        self.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.setFixedHeight(self._THUMB_SIZE + 24)
+        self.setWidgetResizable(True)
+
+        self._container = QWidget()
+        self._layout = QHBoxLayout(self._container)
+        self._layout.setContentsMargins(4, 4, 4, 4)
+        self._layout.setSpacing(6)
+        self._layout.addStretch()
+        self.setWidget(self._container)
+        self.setVisible(False)
+
+    def populate(self, paths: list[Path]) -> None:
+        # Clear old thumbnails
+        while self._layout.count():
+            item = self._layout.takeAt(0)
+            if item.widget():
+                item.widget().deleteLater()
+
+        if not paths:
+            self.setVisible(False)
+            return
+
+        for path in paths:
+            btn = QPushButton()
+            btn.setFixedSize(self._THUMB_SIZE, self._THUMB_SIZE)
+            btn.setToolTip(path.name)
+            px = QPixmap(str(path))
+            if not px.isNull():
+                px = px.scaled(
+                    self._THUMB_SIZE - 4,
+                    self._THUMB_SIZE - 4,
+                    Qt.AspectRatioMode.KeepAspectRatio,
+                    Qt.TransformationMode.SmoothTransformation,
+                )
+                btn.setIcon(QIcon(px))
+                btn.setIconSize(px.size())
+            btn.clicked.connect(lambda _checked, p=path: self.image_selected.emit(p))
+            self._layout.addWidget(btn)
+
+        self._layout.addStretch()
+        self.setVisible(True)
+
+    def clear(self) -> None:
+        self.populate([])
+
+
 # ── step row widget ────────────────────────────────────────────────────────────
 class StepRow(QWidget):
     """One row in the pipeline panel: a checkbox (include in batch) and a Run button.
@@ -780,18 +844,23 @@ class MainWindow(QMainWindow):
         _preview_source (str): ``"original"`` or any step name from STEPS.
     """
 
-    def __init__(self):
+    def __init__(self, auto_fetch: bool = True):
         super().__init__()
         self.setWindowTitle("Image Cropper")
         self.setMinimumSize(1100, 720)
         self.resize(1280, 800)
 
+        # When False the queue is not fetched on first show — used by tests
+        # to keep the GUI hermetic (no network).
+        self._auto_fetch = auto_fetch
         self._entries: list[ImageEntry] = []
         self._session_dir = Path(tempfile.mkdtemp(prefix="imgcrop_"))
         self._worker: PipelineWorker | None = None
         self._submit_worker: SubmitWorker | None = None
         self._download_worker: DownloadWorker | None = None
         self._last_collection_url: str = ""  # last manually-entered collection URL
+        self._queue_downloaded_count: int = 0
+        self._last_download_was_queue: bool = False
         self._current_entry: ImageEntry | None = None
         self._preview_source: str = "original"  # "original" or a step name from STEPS
         self._canvas_bg_modes = ("dark", "light", "checker")
@@ -909,6 +978,12 @@ class MainWindow(QMainWindow):
         refresh_btn.clicked.connect(self._auto_fetch_queue)
         row.addWidget(refresh_btn)
 
+        self._fetch_more_btn = QPushButton("↓ 50 more")
+        self._fetch_more_btn.setToolTip("Download the next 50 images from the queue")
+        self._fetch_more_btn.clicked.connect(self._fetch_more_queue)
+        self._fetch_more_btn.setEnabled(False)
+        row.addWidget(self._fetch_more_btn)
+
         row.addStretch()
         return row
 
@@ -944,6 +1019,32 @@ class MainWindow(QMainWindow):
         self._image_count_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self._image_count_label.setStyleSheet("color: #888; font-size: 11px;")
         layout.addWidget(self._image_count_label)
+
+        # ── approve-for-upload controls ────────────────────────────────────────
+        approve_row = QHBoxLayout()
+        approve_row.setContentsMargins(0, 2, 0, 0)
+        self._select_all_final_btn = QPushButton("✓ All Final")
+        self._select_all_final_btn.setToolTip("Check all Final Cutout images")
+        self._select_all_final_btn.clicked.connect(self._select_all_final)
+        approve_row.addWidget(self._select_all_final_btn)
+        self._clear_approved_btn = QPushButton("✕ Clear")
+        self._clear_approved_btn.setToolTip("Uncheck all images")
+        self._clear_approved_btn.clicked.connect(self._clear_approved)
+        approve_row.addWidget(self._clear_approved_btn)
+        self._approved_count_label = QLabel("0 approved")
+        self._approved_count_label.setStyleSheet("color: #888; font-size: 11px;")
+        approve_row.addWidget(self._approved_count_label, 1)
+        layout.addLayout(approve_row)
+
+        self._export_upload_btn = QPushButton("Export Upload Batches")
+        self._export_upload_btn.setToolTip(
+            "Copy approved Final images to upload_1/, upload_2/, … (50 per folder)"
+        )
+        self._export_upload_btn.clicked.connect(self._export_upload_batches)
+        self._export_upload_btn.setEnabled(False)
+        layout.addWidget(self._export_upload_btn)
+
+        self._image_list.itemChanged.connect(self._on_item_check_changed)
 
         return box
 
@@ -1035,6 +1136,11 @@ class MainWindow(QMainWindow):
         self._canvas = ImageCanvas()
         self._canvas.zoom_changed.connect(self._on_zoom_changed)
         layout.addWidget(self._canvas, 1)
+
+        # ── Row 3: debug thumbnail strip ───────────────────────────────────────
+        self._debug_strip = DebugStrip()
+        self._debug_strip.image_selected.connect(self._canvas.set_image)
+        layout.addWidget(self._debug_strip)
 
         return container
 
@@ -1289,8 +1395,10 @@ class MainWindow(QMainWindow):
         self._image_count_label.setText("0 images")
         self._preview_name_label.setText("")
         self._type_combo.setEnabled(False)
+        self._update_approved_ui()
 
     def _refresh_list(self):
+        self._image_list.blockSignals(True)
         self._image_list.clear()
         for entry in self._entries:
             item = ImageListItem(entry)
@@ -1308,16 +1416,21 @@ class MainWindow(QMainWindow):
                     )
                 )
             self._image_list.addItem(item)
+        self._image_list.blockSignals(False)
         self._image_count_label.setText(f"{len(self._entries)} image(s)")
+        self._update_approved_ui()
         if self._entries and not self._current_entry:
             self._image_list.setCurrentRow(0)
 
     def _refresh_item(self, entry: ImageEntry):
+        self._image_list.blockSignals(True)
         for i in range(self._image_list.count()):
             item = self._image_list.item(i)
             if isinstance(item, ImageListItem) and item.entry is entry:
                 item._update()
                 break
+        self._image_list.blockSignals(False)
+        self._update_approved_ui()
 
     # ── preview ────────────────────────────────────────────────────────────────
 
@@ -1330,6 +1443,7 @@ class MainWindow(QMainWindow):
         self._current_entry = current.entry
         self._update_step_strip(current.entry)
         self._update_preview()
+        self._refresh_debug_strip()
         self._update_step_statuses()
         self._refresh_submit_btn()
         # Sync type combo without triggering _on_type_changed
@@ -1361,6 +1475,15 @@ class MainWindow(QMainWindow):
         for key, btn in self._step_btns.items():
             btn.setChecked(key == source)
         self._update_preview()
+        self._refresh_debug_strip()
+
+    def _refresh_debug_strip(self) -> None:
+        entry = self._current_entry
+        if entry is None or self._preview_source == "original":
+            self._debug_strip.clear()
+            return
+        debug_files = entry.debug_images.get(self._preview_source, [])
+        self._debug_strip.populate(debug_files)
 
     def _cycle_background(self) -> None:
         self._canvas_bg_mode_idx = (self._canvas_bg_mode_idx + 1) % len(self._canvas_bg_modes)
@@ -1512,6 +1635,7 @@ class MainWindow(QMainWindow):
                 self._refresh_submit_btn()
                 if status == STATUS_DONE and self._preview_source == step:
                     self._update_preview()
+                    self._refresh_debug_strip()
 
     def _on_worker_finished(self):
         """Handle pipeline completion: hide progress bar and copy final outputs to the output dir."""
@@ -1544,12 +1668,102 @@ class MainWindow(QMainWindow):
                     self._type_combo.setCurrentIndex(idx)
                 self._type_combo.blockSignals(False)
 
+    # ── approve-for-upload ────────────────────────────────────────────────────
+
+    def _on_item_check_changed(self, item: QListWidgetItem):
+        if not isinstance(item, ImageListItem):
+            return
+        item.entry.approved = item.checkState() == Qt.CheckState.Checked
+        self._update_approved_ui()
+
+    def _update_approved_ui(self):
+        approved = sum(1 for e in self._entries if e.approved)
+        final = sum(1 for e in self._entries if e.image_type == IMG_TYPE_FINAL)
+        self._approved_count_label.setText(f"{approved} of {final} final approved")
+        self._export_upload_btn.setEnabled(approved > 0)
+
+    def _select_all_final(self):
+        self._image_list.blockSignals(True)
+        for i in range(self._image_list.count()):
+            item = self._image_list.item(i)
+            if isinstance(item, ImageListItem) and item.entry.image_type == IMG_TYPE_FINAL:
+                item.entry.approved = True
+                item.setCheckState(Qt.CheckState.Checked)
+        self._image_list.blockSignals(False)
+        self._update_approved_ui()
+
+    def _clear_approved(self):
+        self._image_list.blockSignals(True)
+        for i in range(self._image_list.count()):
+            item = self._image_list.item(i)
+            if isinstance(item, ImageListItem):
+                item.entry.approved = False
+                if item.entry.image_type == IMG_TYPE_FINAL:
+                    item.setCheckState(Qt.CheckState.Unchecked)
+        self._image_list.blockSignals(False)
+        self._update_approved_ui()
+
+    def _export_upload_batches(self):
+        from PIL import Image as PilImage  # noqa: PLC0415
+
+        approved = [e for e in self._entries if e.approved]
+        if not approved:
+            return
+
+        out_dir = Path(self._output_edit.text())
+        valid: list[tuple[ImageEntry, Path]] = []
+        skipped: list[tuple[str, str]] = []
+
+        for entry in approved:
+            src = entry.outputs.get("center") or entry.outputs.get("deglow") or entry.original
+            if not src.exists():
+                skipped.append((entry.name, "file not found"))
+                continue
+            if src.suffix.lower() != ".png":
+                skipped.append((entry.name, f"not PNG ({src.suffix})"))
+                continue
+            try:
+                with PilImage.open(src) as img:
+                    if img.mode != "RGBA":
+                        skipped.append((entry.name, f"no transparency (mode={img.mode})"))
+                        continue
+                    if img.size not in ((180, 180), (250, 250)):
+                        skipped.append((entry.name, f"wrong size {img.size}"))
+                        continue
+            except Exception as e:
+                skipped.append((entry.name, str(e)))
+                continue
+            valid.append((entry, src))
+
+        self._log_msg("\n── Export Upload Batches ──────────────────")
+        for name, reason in skipped:
+            self._log_msg(f"  skip {name}: {reason}")
+
+        if not valid:
+            self._log_msg("  No valid images to export.")
+            return
+
+        BATCH = 50
+        batch_count = 0
+        for batch_idx, start in enumerate(range(0, len(valid), BATCH), 1):
+            batch = valid[start : start + BATCH]
+            batch_dir = out_dir / f"upload_{batch_idx}"
+            batch_dir.mkdir(parents=True, exist_ok=True)
+            for _entry, src in batch:
+                shutil.copy2(src, batch_dir / src.name)
+            self._log_msg(f"  Batch {batch_idx}: {len(batch)} image(s) → {batch_dir}")
+            batch_count = batch_idx
+
+        self._log_msg(
+            f"  Done — {len(valid)} image(s) exported in {batch_count} batch(es)."
+        )
+
     # ── sortitoutsi download ───────────────────────────────────────────────────
 
     def showEvent(self, event):
         """Auto-fetch the queue on first show if no images are already loaded."""
         super().showEvent(event)
-        if not self._entries and not self._download_worker:
+        if self._auto_fetch and not self._entries and not self._download_worker:
             self._auto_fetch_queue()
 
     def _build_queue_url(self) -> str:
@@ -1570,12 +1784,36 @@ class MainWindow(QMainWindow):
         if self._download_worker and self._download_worker.isRunning():
             self._log_msg("Download already in progress.")
             return
+        self._queue_downloaded_count = 0
+        self._fetch_more_btn.setEnabled(False)
         out_dir = Path(self._output_edit.text())
         cookie_str = self._cookie_edit.text().strip()
         queue_url = self._build_queue_url()
         self._log_msg("\n── Fetching queue ──────────────────")
         self._log_msg(f"  {queue_url}")
+        self._last_download_was_queue = True
         self._download_worker = DownloadWorker(queue_url, out_dir, cookie_str=cookie_str)
+        self._download_worker.log.connect(self._log_msg)
+        self._download_worker.progress.connect(self._on_progress)
+        self._download_worker.finished.connect(self._on_download_finished)
+        self._progress.setVisible(True)
+        self._progress.setRange(0, 0)
+        self._download_worker.start()
+
+    def _fetch_more_queue(self):
+        """Fetch the next 50 queue images, skipping those already downloaded."""
+        if self._download_worker and self._download_worker.isRunning():
+            self._log_msg("Download already in progress.")
+            return
+        out_dir = Path(self._output_edit.text())
+        cookie_str = self._cookie_edit.text().strip()
+        queue_url = self._build_queue_url()
+        skip = self._queue_downloaded_count
+        self._log_msg(f"\n── Fetching next 50 (skip {skip}) ──────────────────")
+        self._log_msg(f"  {queue_url}")
+        self._last_download_was_queue = True
+        self._fetch_more_btn.setEnabled(False)
+        self._download_worker = DownloadWorker(queue_url, out_dir, cookie_str=cookie_str, skip=skip)
         self._download_worker.log.connect(self._log_msg)
         self._download_worker.progress.connect(self._on_progress)
         self._download_worker.finished.connect(self._on_download_finished)
@@ -1634,6 +1872,7 @@ class MainWindow(QMainWindow):
         self._log_msg("\n── Downloading collection ──────────────────")
         self._log_msg(f"  {collection_url}")
 
+        self._last_download_was_queue = False
         cookie_str = self._cookie_edit.text().strip()
         self._download_worker = DownloadWorker(collection_url, out_dir, cookie_str=cookie_str)
         self._download_worker.log.connect(self._log_msg)
@@ -1654,6 +1893,9 @@ class MainWindow(QMainWindow):
                     self._add_entry(p)
             self._refresh_list()
             self._log_msg(f"  Loaded {count} image(s) into the image list.")
+            if self._last_download_was_queue:
+                self._queue_downloaded_count += count
+                self._fetch_more_btn.setEnabled(True)
         else:
             self._log_msg("  No images downloaded.")
 

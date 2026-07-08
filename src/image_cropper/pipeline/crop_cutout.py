@@ -46,6 +46,39 @@ EAR_SIDE_PADDING_FRACTION: float = 0.08
 # Alpha threshold: pixels with alpha below this are considered empty/background
 ALPHA_THRESHOLD: int = 10
 
+# Original-image pixels to include below the detected shirt line.
+# At typical crop scales (~3–4× zoom-out) this yields ~4–8 px in the 250 output.
+SHIRT_PAD_ORIG_PX: int = 12
+
+
+def find_shirt_line(alpha: np.ndarray, chin_y: int, search_px: int = 200) -> int | None:
+    """Scan downward from chin_y; return the row where neck width starts widening.
+
+    The neck is the narrowest region below the chin. When the span of
+    non-transparent pixels grows ≥15 % wider than the narrowest row seen so
+    far, the collar has started — return the y of that narrowest row.
+    Returns None if no inflection is found (fall back to chin-margin logic).
+    """
+    start = int(chin_y)
+    end = min(alpha.shape[0], start + search_px)
+
+    min_span: int | None = None
+    min_y: int = start
+
+    for y in range(start, end):
+        cols = np.where(alpha[y] > ALPHA_THRESHOLD)[0]
+        if len(cols) == 0:
+            continue
+        span = int(cols[-1]) - int(cols[0])
+
+        if min_span is None or span < min_span:
+            min_span = span
+            min_y = y
+        elif min_span is not None and span > min_span * 1.15:
+            return min_y
+
+    return None
+
 
 def find_hair_top(image: Image.Image) -> int | None:
     """Scan from the top row down and return the first row with any non-transparent pixel.
@@ -178,6 +211,7 @@ def compute_crop(
     img_h: int,
     hair_top_y: int | None = None,
     chin_pixels: int | None = None,
+    shirt_y: int | None = None,
 ) -> tuple[int, int, int, int] | None:
     """Compute the portrait crop box.
 
@@ -201,8 +235,6 @@ def compute_crop(
     assert chin_y > forehead_y, f"chin_y must be below forehead_y: {chin_y} <= {forehead_y}"
     assert right_x > left_x, f"right_x must be > left_x: {right_x} <= {left_x}"
 
-    chin_px = chin_pixels if chin_pixels is not None else CHIN_PIXELS_AT_OUTPUT
-
     pixels_below_chin = img_h - chin_y
     if pixels_below_chin < MIN_SHIRT_PIXELS:
         return None
@@ -214,8 +246,12 @@ def compute_crop(
         crop_top = max(0.0, forehead_y - head_extra)
 
     vertical_span = chin_y - crop_top
-    chin_margin = vertical_span * (chin_px / OUTPUT_SIZE)
-    crop_bottom = min(chin_y + chin_margin, img_h)
+    if shirt_y is not None and shirt_y > chin_y:
+        crop_bottom = float(min(shirt_y + SHIRT_PAD_ORIG_PX, img_h))
+    else:
+        chin_px = chin_pixels if chin_pixels is not None else CHIN_PIXELS_AT_OUTPUT
+        chin_margin = vertical_span * (chin_px / OUTPUT_SIZE)
+        crop_bottom = min(chin_y + chin_margin, img_h)
 
     face_center_x = (left_x + right_x) / 2
     half_face_width = (right_x - left_x) / 2
@@ -252,6 +288,72 @@ def compute_crop(
     return box
 
 
+def _save_debug(
+    image: Image.Image,
+    geo: FaceGeometry,
+    hair_top_y: int | None,
+    shirt_y: int | None,
+    box: tuple[int, int, int, int] | None,
+    alpha: np.ndarray,
+    debug_dir: Path,
+    stem: str,
+) -> None:
+    from PIL import ImageDraw
+
+    debug_dir.mkdir(parents=True, exist_ok=True)
+    w, h = image.size
+
+    # 1. Landmark overlay: horizontal guide lines + face-edge verticals
+    lm_img = image.convert("RGBA")
+    draw = ImageDraw.Draw(lm_img)
+
+    def _hline(y: float, color: tuple) -> None:
+        yi = int(round(y))
+        if 0 <= yi < h:
+            draw.line([(0, yi), (w - 1, yi)], fill=color, width=2)
+
+    if hair_top_y is not None:
+        _hline(hair_top_y, (60, 220, 60, 230))           # green  - hair top
+    _hline(geo.forehead_y, (80, 120, 255, 220))           # blue   - forehead
+    _hline(geo.chin_y, (255, 60, 60, 230))                # red    - chin
+    if shirt_y is not None:
+        _hline(shirt_y, (255, 160, 30, 230))              # orange - shirt line
+        _hline(shirt_y + SHIRT_PAD_ORIG_PX, (255, 230, 30, 200))  # yellow - pad end
+    for x in [int(geo.left_x), int(geo.right_x)]:        # purple - face edges
+        if 0 <= x < w:
+            draw.line([(x, 0), (x, h - 1)], fill=(180, 80, 255, 200), width=2)
+    lm_img.save(debug_dir / f"{stem}_landmarks.png")
+
+    # 2. Crop-box overlay
+    if box is not None:
+        crop_img = image.convert("RGBA")
+        draw2 = ImageDraw.Draw(crop_img)
+        left, top, right, bottom = box
+        draw2.rectangle((left, top, right - 1, bottom - 1), outline=(60, 220, 220, 230), width=3)
+        crop_img.save(debug_dir / f"{stem}_crop_box.png")
+
+    # 3. Shirt-scan bar chart (alpha width per row from chin downward)
+    chin_int = int(geo.chin_y)
+    search_end = min(alpha.shape[0], chin_int + 200)
+    rows = list(range(chin_int, search_end))
+    if rows:
+        chart_w = 400
+        chart_h = len(rows)
+        chart = Image.new("RGB", (chart_w, chart_h), (30, 30, 30))
+        draw3 = ImageDraw.Draw(chart)
+        spans = []
+        for y in rows:
+            cols = np.where(alpha[y] > ALPHA_THRESHOLD)[0]
+            spans.append(int(cols[-1] - cols[0]) if len(cols) >= 2 else 0)
+        max_span = max(spans) if spans else 1
+        for i, (y, span) in enumerate(zip(rows, spans, strict=True)):
+            bar_w = int(span / max(max_span, 1) * (chart_w - 4))
+            color = (255, 160, 30) if (shirt_y is not None and y == shirt_y) else (80, 180, 255)
+            if bar_w > 0:
+                draw3.rectangle((2, i, 2 + bar_w, i), fill=color)
+        chart.save(debug_dir / f"{stem}_shirt_scan.png")
+
+
 def crop_with_padding(
     image: Image.Image, left: int, top: int, right: int, bottom: int
 ) -> Image.Image:
@@ -283,7 +385,12 @@ def crop_with_padding(
 # ---------------------------------------------------------------------------
 
 
-def process_image(input_path: Path, output_path: Path, chin_pixels: int | None = None) -> bool:
+def process_image(
+    input_path: Path,
+    output_path: Path,
+    chin_pixels: int | None = None,
+    debug_dir: Path | None = None,
+) -> bool:
     """Crop a portrait image. Raises :class:`DetectionError` on failure."""
     image = Image.open(input_path)
     with contextlib.suppress(Exception):
@@ -300,7 +407,10 @@ def process_image(input_path: Path, output_path: Path, chin_pixels: int | None =
     if geo is None:
         raise DetectionError(f"no face detected in {input_path.name}")
 
-    box = compute_crop(geo, img_w, img_h, hair_top_y=hair_top_y, chin_pixels=chin_pixels)
+    alpha = np.array(image if image.mode == "RGBA" else image.convert("RGBA"))[:, :, 3]
+    shirt_y = find_shirt_line(alpha, int(geo.chin_y))
+
+    box = compute_crop(geo, img_w, img_h, hair_top_y=hair_top_y, chin_pixels=chin_pixels, shirt_y=shirt_y)
     if box is None:
         print("  [skip] Not enough shirt below chin — skipping")
         return False
@@ -308,13 +418,17 @@ def process_image(input_path: Path, output_path: Path, chin_pixels: int | None =
     left, top, right, bottom = box
     crop = CropBox(left=left, top=top, right=right, bottom=bottom)
 
+    if debug_dir is not None:
+        _save_debug(image, geo, hair_top_y, shirt_y, box, alpha, debug_dir, input_path.stem)
+
     hair_src = (
         f"alpha scan row {hair_top_y}" if hair_top_y is not None else "landmark extrapolation"
     )
+    shirt_src = f"row {shirt_y}" if shirt_y is not None else "not found (chin-margin fallback)"
     print(
         f"  [{geo.detector}]  "
         f"hair_top={crop.top} ({hair_src})  chin={geo.chin_y:.0f}  "
-        f"face_h={geo.face_height:.0f}  "
+        f"shirt_line={shirt_src}  face_h={geo.face_height:.0f}  "
         f"crop=({crop.left},{crop.top})→({crop.right},{crop.bottom})  size={crop.width}"
     )
 
@@ -348,6 +462,7 @@ def main() -> None:
         default=None,
         help=f"Output pixels below chin (default: {CHIN_PIXELS_AT_OUTPUT})",
     )
+    parser.add_argument("--debug", action="store_true", help="Save debug overlay images to <output_dir>/debug/")
     args = parser.parse_args()
 
     chin_pixels = args.chin_pixels
@@ -360,11 +475,12 @@ def main() -> None:
                 out_path = out_path / (input_path.stem + "_portrait.png")
         else:
             out_path = input_path.parent / (input_path.stem + "_portrait.png")
+        file_debug_dir = out_path.parent / "debug" if args.debug else None
 
         ensure_landmarker()
         print(f"Processing: {input_path.name}")
         try:
-            if process_image(input_path, out_path, chin_pixels=chin_pixels):
+            if process_image(input_path, out_path, chin_pixels=chin_pixels, debug_dir=file_debug_dir):
                 print(f"  Saved → {out_path}")
             else:
                 print("  Not saved.")
@@ -380,6 +496,7 @@ def main() -> None:
 
     output_dir = Path(args.output) if args.output else Path("output") / "portrait"
     output_dir.mkdir(parents=True, exist_ok=True)
+    dir_debug_dir = output_dir / "debug" if args.debug else None
     ensure_landmarker()
 
     images = [p for p in sorted(input_path.iterdir()) if p.suffix.lower() in SUPPORTED_EXTENSIONS]
@@ -393,7 +510,7 @@ def main() -> None:
         out_path = output_dir / (img_path.stem + ".png")
         print(f"Processing: {img_path.name}")
         try:
-            if process_image(img_path, out_path, chin_pixels=chin_pixels):
+            if process_image(img_path, out_path, chin_pixels=chin_pixels, debug_dir=dir_debug_dir):
                 ok += 1
                 print(f"  Saved → {out_path}\n")
             else:

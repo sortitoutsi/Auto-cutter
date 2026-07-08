@@ -134,9 +134,11 @@ def detect_eyes_opencv(image_rgb: np.ndarray) -> EyeDetection | None:
     gray = cv2.cvtColor(image_rgb, cv2.COLOR_RGB2GRAY)
 
     face_cascade = cv2.CascadeClassifier(
-        cv2.data.haarcascades + "haarcascade_frontalface_default.xml"
+        cv2.data.haarcascades + "haarcascade_frontalface_default.xml"  # type: ignore[attr-defined]
     )
-    eye_cascade = cv2.CascadeClassifier(cv2.data.haarcascades + "haarcascade_eye.xml")
+    eye_cascade = cv2.CascadeClassifier(
+        cv2.data.haarcascades + "haarcascade_eye.xml"  # type: ignore[attr-defined]
+    )
 
     faces = face_cascade.detectMultiScale(gray, 1.1, 5, minSize=(60, 60))
     if not len(faces):
