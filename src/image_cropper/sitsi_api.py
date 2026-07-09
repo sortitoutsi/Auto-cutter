@@ -304,6 +304,10 @@ class SortitoutsiAPI:
                 alt = name_tag.get_text(strip=True) if isinstance(name_tag, Tag) else f"submission_{submission_id}"
 
                 seen_urls.add(img_url)
+                # Count every parsed entry — including skipped ones — so that
+                # paging past a full page of skips still advances to page+1
+                # instead of treating the page as empty.
+                found_on_page += 1
                 if skipped < skip:
                     skipped += 1
                     continue
@@ -318,7 +322,6 @@ class SortitoutsiAPI:
                     "downloaded_at": datetime.now(tz=UTC).isoformat(),
                 }
                 results.append((entry, meta))
-                found_on_page += 1
                 if len(results) >= max_images:
                     break
 

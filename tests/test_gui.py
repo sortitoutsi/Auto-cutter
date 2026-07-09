@@ -198,3 +198,126 @@ def test_mainwindow_preview_source_switches(qtbot, tmp_path):
 
     assert mw._canvas._has_image
     assert mw._preview_source == "original"
+
+
+# ---------------------------------------------------------------------------
+# submit-button enablement + cookie handling
+# ---------------------------------------------------------------------------
+
+
+def _sidecar_payload() -> str:
+    import json
+
+    return json.dumps(
+        {
+            "submission_id": 9000001,
+            "person_id": 501,
+            "alt": "Portrait",
+            "status": "pending",
+            "image_type": "source",
+            "collection_url": "https://sortitoutsi.net/graphics/submissions/1/queue",
+            "downloaded_at": "2026-01-01T00:00:00+00:00",
+        }
+    )
+
+
+def test_submit_button_enablement_matrix(qtbot, tmp_path):
+    mw = _make_window(qtbot)
+    path = _make_png(tmp_path / "portrait.png")
+    (tmp_path / "portrait.sitsi.json").write_text(_sidecar_payload())
+    mw._add_entry(path)
+    mw._refresh_list()
+    QApplication.processEvents()
+    entry = mw._current_entry
+    assert entry is not None
+
+    # all four conditions met → enabled
+    entry.statuses["center"] = "done"
+    entry.outputs["center"] = path
+    mw._cookie_edit.setText("sortitoutsi_session=abc")
+    mw._refresh_submit_btn()
+    assert mw._submit_btn.isEnabled()
+
+    # no cookie → disabled
+    mw._cookie_edit.setText("")
+    mw._refresh_submit_btn()
+    assert not mw._submit_btn.isEnabled()
+    mw._cookie_edit.setText("sortitoutsi_session=abc")
+
+    # center not done → disabled
+    entry.statuses["center"] = "pending"
+    mw._refresh_submit_btn()
+    assert not mw._submit_btn.isEnabled()
+    entry.statuses["center"] = "done"
+
+    # no output file recorded → disabled
+    saved = entry.outputs.pop("center")
+    mw._refresh_submit_btn()
+    assert not mw._submit_btn.isEnabled()
+    entry.outputs["center"] = saved
+
+    # deglow output alone also satisfies has_output
+    entry.outputs.pop("center")
+    entry.outputs["deglow"] = path
+    mw._refresh_submit_btn()
+    assert mw._submit_btn.isEnabled()
+
+
+def test_submit_button_disabled_without_sidecar(qtbot, tmp_path):
+    mw = _make_window(qtbot)
+    path = _make_png(tmp_path / "nometa.png")  # no .sitsi.json next to it
+    mw._add_entry(path)
+    mw._refresh_list()
+    QApplication.processEvents()
+    entry = mw._current_entry
+    assert entry is not None
+
+    entry.statuses["center"] = "done"
+    entry.outputs["center"] = path
+    mw._cookie_edit.setText("sortitoutsi_session=abc")
+    mw._refresh_submit_btn()
+
+    assert not mw._submit_btn.isEnabled()
+
+
+def test_cookie_field_prefilled_from_env(qtbot, monkeypatch):
+    monkeypatch.setenv("SITSI_COOKIE", "sortitoutsi_session=from-env")
+    mw = _make_window(qtbot)
+
+    assert mw._cookie_edit.text() == "sortitoutsi_session=from-env"
+
+
+# ---------------------------------------------------------------------------
+# DebugStrip
+# ---------------------------------------------------------------------------
+
+
+def _strip_buttons(strip):
+    """Widgets currently held by the strip's layout (ignores deleteLater zombies)."""
+    return [
+        w
+        for i in range(strip._layout.count())
+        if (w := strip._layout.itemAt(i).widget()) is not None
+    ]
+
+
+def test_debug_strip_populate_and_select(qtbot, tmp_path):
+    from image_cropper.gui import DebugStrip
+
+    strip = DebugStrip()
+    qtbot.addWidget(strip)
+
+    p1 = _make_png(tmp_path / "dbg1.png", 64, 64)
+    p2 = _make_png(tmp_path / "dbg2.png", 64, 64)
+    strip.populate([p1, p2])
+
+    buttons = _strip_buttons(strip)
+    assert len(buttons) == 2
+    assert buttons[0].toolTip() == "dbg1.png"
+
+    with qtbot.waitSignal(strip.image_selected, timeout=2000) as blocker:
+        buttons[0].click()
+    assert blocker.args == [p1]
+
+    strip.clear()
+    assert _strip_buttons(strip) == []

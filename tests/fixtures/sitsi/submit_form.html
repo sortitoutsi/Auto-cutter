@@ -1,0 +1,17 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <title>Submit cutout - sortitoutsi.net</title>
+  <meta name="csrf-token" content="TESTTOKEN">
+</head>
+<body>
+<nav><a href="/account">TESTUSER</a><a href="/logout">Logout</a></nav>
+<h1>Submit a cutout response</h1>
+<form method="POST" action="/graphics/submissions/create/1" enctype="multipart/form-data">
+  <input type="hidden" name="_token" value="TESTTOKEN">
+  <input type="hidden" name="game_id" value="1">
+  <input type="file" name="image">
+  <button type="submit">Submit</button>
+</form>
+</body>
+</html>

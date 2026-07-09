@@ -1,0 +1,68 @@
+<!DOCTYPE html>
+<html>
+<head><title>Submissions Queue - sortitoutsi.net</title></head>
+<body>
+<nav>
+  <a href="/account">TESTUSER</a>
+  <a href="/logout">Logout</a>
+</nav>
+<div class="queue-listing">
+
+  <div class="d-flex flex-md-row submission-entry">
+    <a class="lightgallery-link" href="https://sortitoutsi.b-cdn.net/uploads/sources/alpha_one.png?width=200&height=200">
+      <img src="https://sortitoutsi.b-cdn.net/uploads/sources/alpha_one.png?width=200&height=200" alt="Alpha One">
+    </a>
+    <div class="details">
+      <span class="gameitemname">Alpha One</span>
+      <a href="/graphics/submissions/show/9000001">View submission</a>
+      <a href="/browse/1/501">Alpha One profile</a>
+      <span class="status">Pending</span>
+    </div>
+  </div>
+
+  <div class="d-flex flex-md-row submission-entry">
+    <a class="lightgallery-link" href="https://sortitoutsi.b-cdn.net/uploads/sources/bravo_two.jpg">
+      <img src="https://sortitoutsi.b-cdn.net/uploads/sources/bravo_two.jpg" alt="Bravo Two">
+    </a>
+    <div class="details">
+      <span class="gameitemname">Bravo Two</span>
+      <a href="/graphics/submissions/show/9000002">View submission</a>
+      <a href="/browse/1/502">Bravo Two profile</a>
+      <span class="status">Pending</span>
+    </div>
+  </div>
+
+  <div class="d-flex flex-md-row submission-entry">
+    <a class="lightgallery-link" href="https://sortitoutsi.b-cdn.net/uploads/sources/charlie_three.webp">
+      <img src="https://sortitoutsi.b-cdn.net/uploads/sources/charlie_three.webp" alt="Charlie Three">
+    </a>
+    <div class="details">
+      <span class="gameitemname">Charlie Three</span>
+      <a href="/graphics/submissions/show/9000003">View submission</a>
+      <!-- no person link on purpose: person_id must be None -->
+      <span class="status">Pending</span>
+    </div>
+  </div>
+
+  <!-- entry with an off-domain image URL: must be skipped by the SSRF guard -->
+  <div class="d-flex flex-md-row submission-entry">
+    <a class="lightgallery-link" href="https://evil.example.com/steal.png">
+      <img src="https://evil.example.com/steal.png" alt="Evil Entry">
+    </a>
+    <div class="details">
+      <span class="gameitemname">Evil Entry</span>
+      <a href="/graphics/submissions/show/9000666">View submission</a>
+    </div>
+  </div>
+
+  <!-- gallery link without a submission link in its container: must be skipped -->
+  <div class="d-flex flex-md-row submission-entry">
+    <a class="lightgallery-link" href="https://sortitoutsi.b-cdn.net/uploads/sources/orphan.png">
+      <img src="https://sortitoutsi.b-cdn.net/uploads/sources/orphan.png" alt="Orphan">
+    </a>
+    <div class="details"><span class="gameitemname">Orphan</span></div>
+  </div>
+
+</div>
+</body>
+</html>

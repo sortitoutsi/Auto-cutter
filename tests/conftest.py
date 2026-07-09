@@ -60,3 +60,48 @@ def tmp_output_dir(tmp_path: Path) -> Path:
     out = tmp_path / "output"
     out.mkdir()
     return out
+
+
+# ── sortitoutsi fixtures (offline HTTP-mock suite) ─────────────────────────────
+
+SITSI_FIXTURES = Path(__file__).resolve().parent / "fixtures" / "sitsi"
+
+# Any syntactically valid cookie; requests never sends it anywhere in the
+# offline suite because requests-mock intercepts at the adapter level.
+TEST_COOKIE = "sortitoutsi_session=test-session-token"
+
+
+@pytest.fixture
+def sitsi_html():
+    """Loader for the static sortitoutsi HTML fixtures."""
+
+    def _load(name: str) -> str:
+        return (SITSI_FIXTURES / name).read_text(encoding="utf-8")
+
+    return _load
+
+
+@pytest.fixture
+def no_sitsi_delays(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Disable the courtesy sleeps between paginated sitsi requests."""
+    from image_cropper import sitsi_api
+
+    monkeypatch.setattr(sitsi_api.time, "sleep", lambda _s: None)
+
+
+@pytest.fixture
+def api(no_sitsi_delays):
+    """A SortitoutsiAPI wired with a test cookie and no courtesy delays."""
+    from image_cropper.sitsi_api import SortitoutsiAPI
+
+    return SortitoutsiAPI(TEST_COOKIE)
+
+
+@pytest.fixture(scope="session")
+def tiny_png_bytes() -> bytes:
+    """A minimal valid PNG file as raw bytes (used as mock download payload)."""
+    import io
+
+    buf = io.BytesIO()
+    Image.new("RGBA", (4, 4), (200, 50, 50, 255)).save(buf, format="PNG")
+    return buf.getvalue()

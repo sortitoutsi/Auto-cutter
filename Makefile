@@ -1,4 +1,4 @@
-.PHONY: install install-dev lint format typecheck test check run gui benchmark benchmark-update benchmark-generate clean
+.PHONY: install install-dev lint format typecheck test test-ml test-live test-gui coverage check run gui benchmark benchmark-update benchmark-generate clean
 
 PYTHON ?= python3.13
 VENV   := .venv
@@ -26,8 +26,25 @@ format:
 typecheck:
 	$(VENV)/bin/mypy src/
 
+# Default: offline suite only (network/ml markers excluded via pyproject addopts)
 test:
 	$(VENV)/bin/pytest -q
+
+# Local ML smoke tests (mediapipe/dlib; needs the full install)
+test-ml:
+	$(VENV)/bin/pytest -q -m ml
+
+# Live read-only checks against sortitoutsi.net; requires SITSI_COOKIE
+test-live:
+	@test -n "$$SITSI_COOKIE" || { echo "SITSI_COOKIE is not set"; exit 1; }
+	$(VENV)/bin/pytest -q -m network
+
+# GUI tests exactly as CI runs them (offscreen Qt platform)
+test-gui:
+	QT_QPA_PLATFORM=offscreen $(VENV)/bin/pytest -q tests/test_gui.py tests/test_gui_workers.py
+
+coverage:
+	$(VENV)/bin/pytest -q --cov=image_cropper --cov-report=term-missing
 
 check: lint typecheck test
 

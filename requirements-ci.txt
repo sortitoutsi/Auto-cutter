@@ -5,9 +5,14 @@ numpy>=1.26
 Pillow>=10.0.0
 scipy>=1.11
 
+# sitsi client (imported at module scope by pipeline.download_queue/submit_cutout)
+requests>=2.31
+beautifulsoup4>=4.12
+
 ruff>=0.4.0
 mypy>=1.10.0
 pytest>=8.0.0
+requests-mock>=1.12
 types-requests>=2.31.0
 types-Pillow>=10.0.0
 types-beautifulsoup4>=4.12.0
