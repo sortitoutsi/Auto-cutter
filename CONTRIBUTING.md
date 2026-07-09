@@ -40,9 +40,27 @@ and updating the step counts in the headings.
 ## Code style
 
 - Python: follow the style already in the file (no framework required)
-- No tests currently exist; if you add a step with non-trivial geometry
-  maths, a small unit test is appreciated
-- Keep scripts self-contained — avoid cross-imports between step scripts
+- `make check` (ruff + mypy + the offline test suite) must pass before you push
+
+## Testing
+
+Run `make check` before pushing. The suites:
+
+| Command | Marker | Needs |
+|---|---|---|
+| `make test` | _(default: not network, not ml)_ | nothing beyond `.[dev]` |
+| `make test-ml` | `ml` | mediapipe/dlib (full install) |
+| `make test-live` | `network` | a valid `SITSI_COOKIE` |
+
+- `network` and `ml` tests are opt-in and excluded from `make test`/CI.
+- The live suite is **read-only** — an autouse fixture blocks every mutating
+  HTTP verb. Never add a test that POSTs to sortitoutsi.net.
+- sortitoutsi tests run offline against sanitized HTML fixtures in
+  `tests/fixtures/sitsi/`. Regenerate them with
+  `scripts/capture_sitsi_fixtures.py` (GET-only). **Fixture sanitization is
+  mandatory**: CSRF/`_token` values → `TESTTOKEN`, usernames → `TESTUSER`,
+  and never commit a session cookie or `cf_clearance` value.
+- New geometry maths deserves a small unit test (see `tests/test_*_math.py`).
 
 ## Reporting issues
 

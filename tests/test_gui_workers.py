@@ -17,7 +17,7 @@ pytest.importorskip("pytestqt", reason="GUI tests need pytest-qt")
 
 from PySide6.QtCore import Qt  # noqa: E402
 
-from image_cropper import gui  # noqa: E402
+from image_cropper import gui, gui_workers  # noqa: E402
 from image_cropper.sitsi_api import DownloadResult, QueueFilters, SortitoutsiAPI  # noqa: E402
 from image_cropper.types import SubmitResult  # noqa: E402
 
@@ -87,7 +87,7 @@ def fake_download_api(monkeypatch: pytest.MonkeyPatch) -> type[FakeDownloadAPI]:
     FakeDownloadAPI.pairs = _pairs("alpha", "bravo")
     FakeDownloadAPI.fail_urls = set()
     FakeDownloadAPI.scrape_exc = None
-    monkeypatch.setattr(gui, "SortitoutsiAPI", FakeDownloadAPI)
+    monkeypatch.setattr(gui_workers, "SortitoutsiAPI", FakeDownloadAPI)
     monkeypatch.setattr("time.sleep", lambda _s: None)  # kill the courtesy delay
     return FakeDownloadAPI
 
@@ -217,7 +217,7 @@ def fake_submit_api(monkeypatch: pytest.MonkeyPatch) -> type[FakeSubmitAPI]:
         submission_url="https://sortitoutsi.net/graphics/submissions/show/9000001",
         message="submitted successfully (HTTP 200)",
     )
-    monkeypatch.setattr(gui, "SortitoutsiAPI", FakeSubmitAPI)
+    monkeypatch.setattr(gui_workers, "SortitoutsiAPI", FakeSubmitAPI)
     return FakeSubmitAPI
 
 

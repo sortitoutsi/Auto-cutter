@@ -40,10 +40,40 @@ up intermediate directories on exit.
 
 ### download_queue.py
 
-Scrapes the sortitoutsi.net pending-submissions queue and downloads up to 50
-images. Uses a session cookie passed via `SITSI_COOKIE` to authenticate.
-Images are saved as `input/<alt-name>.<ext>` where the alt-name comes from
-the HTML `alt` attribute of each image.
+Thin CLI wrapper around `SortitoutsiAPI` (see below). Scrapes the
+sortitoutsi.net queue (or a collection) and downloads up to 50 images to
+`input/`, each with a `.sitsi.json` sidecar. Authenticates with `SITSI_COOKIE`.
+
+### sortitoutsi integration (`sitsi_client.py`, `sitsi_api.py`)
+
+All interaction with sortitoutsi.net funnels through one place so
+authentication, the SSRF allowlist, and Cloudflare handling are enforced once.
+
+- **`sitsi_client.py`** — low-level primitives: `get_session()` (cookie →
+  authenticated `requests.Session`, User-Agent overridable via
+  `SITSI_USER_AGENT`), URL validators enforcing the host allowlist
+  (`sortitoutsi.net`, `www.`, `sortitoutsi.b-cdn.net`),
+  `normalize_cookie_string()` (bare value → `sortitoutsi_session=…`), and
+  `is_cloudflare_challenge()`.
+- **`sitsi_api.py`** — the `SortitoutsiAPI` class: `scrape_queue(filters=…)`,
+  `scrape_collection()`, `download_image()`, `download_entries(progress=…)`,
+  and `submit_cutout()`. Every GET goes through `_get()`, which raises
+  `SitsiAccessError` on a Cloudflare challenge; a 200 page with zero parsed
+  entries logs a specific warning instead of failing silently.
+
+**Cloudflare**: the site is bot-managed. A plain client that trips the JS
+challenge receives a `403` interstitial, not real HTML — historically parsed to
+zero entries and swallowed. The cookie string must therefore include a
+browser-issued `cf_clearance` with a matching `SITSI_USER_AGENT`.
+
+**Sidecar format** (`<image>.sitsi.json`): `submission_id`, `person_id`, `alt`,
+`status`, `image_type`, `collection_url`, `downloaded_at`.
+
+### submit_cutout.py
+
+Thin CLI wrapper around `SortitoutsiAPI.submit_cutout()`: GETs the create form,
+extracts the CSRF `_token` and file field, and POSTs the cutout as multipart.
+Success is detected primarily from a redirect to the created submission page.
 
 ### align.py
 
@@ -171,3 +201,38 @@ the scripts. They are gitignored so the repository stays lightweight.
 
 Background removal dominates. Use `--no-ensemble` or `--input-size 1024` to
 trade quality for speed.
+
+---
+
+## GUI modules
+
+The PySide6 GUI is split so the pieces can be tested and imported
+independently:
+
+| Module | Contents |
+|---|---|
+| `gui.py` | `MainWindow` + `main()` (entry point `image_cropper.gui:main`) |
+| `gui_common.py` | step/status/image-type constants, `ImageEntry` state |
+| `gui_workers.py` | `PipelineWorker`, `SubmitWorker`, `DownloadWorker` (QThreads) |
+| `gui_widgets.py` | `ImageCanvas`, `DebugStrip`, `ImageListItem`, `StepRow` |
+
+`gui.py` re-exports the moved classes, so `from image_cropper.gui import
+MainWindow, ImageCanvas, DownloadWorker` keeps working. Workers shell out to
+`python -m image_cropper.pipeline.<step>` so a crash or GPU-memory leak in one
+step can't corrupt the UI process.
+
+---
+
+## Testing
+
+- **Offline (default `make test`)**: pure-math pipeline tests, HTTP-mocked
+  `SortitoutsiAPI` tests (`requests-mock` against sanitized fixtures in
+  `tests/fixtures/sitsi/`), CLI-wrapper tests, and `pytest-qt` GUI tests
+  (`QT_QPA_PLATFORM=offscreen`). No network, no heavy ML.
+- **`-m ml`**: mediapipe/dlib pipeline smoke tests (opt-in).
+- **`-m network`** (`tests/test_sitsi_live.py`): read-only checks against the
+  live site, skipped unless `SITSI_COOKIE` is set; an autouse fixture blocks
+  every mutating HTTP verb, so the suite can never write to the site.
+
+CI runs lint+mypy, the offline unit suite, an offscreen GUI job, and the
+synthetic-golden benchmark regression.
