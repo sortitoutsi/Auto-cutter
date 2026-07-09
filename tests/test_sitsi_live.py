@@ -60,7 +60,7 @@ def test_auth_marker_present() -> None:
 
 
 def test_queue_scrape_yields_entries(live_api) -> None:
-    pairs = live_api._scrape_queue(max_images=5)
+    pairs = live_api.scrape_queue(max_images=5)
 
     assert len(pairs) >= 1, "queue scrape returned nothing — selectors or session issue"
     for entry, meta in pairs:
@@ -84,7 +84,7 @@ def test_submit_form_extraction_no_post(live_api) -> None:
     token + file field are extractable. Never POSTs."""
     from bs4 import BeautifulSoup
 
-    pairs = live_api._scrape_queue(max_images=1)
+    pairs = live_api.scrape_queue(max_images=1)
     if not pairs:
         pytest.skip("no queue entries to derive a submission id from")
     submission_id = pairs[0][1]["submission_id"]
@@ -103,7 +103,7 @@ def test_submit_form_extraction_no_post(live_api) -> None:
 
 
 def test_download_one_image_to_tmp(live_api, tmp_path) -> None:
-    pairs = live_api._scrape_queue(max_images=1)
+    pairs = live_api.scrape_queue(max_images=1)
     if not pairs:
         pytest.skip("no queue entries to download")
     result = live_api.download_image(pairs[0][0]["url"], tmp_path)

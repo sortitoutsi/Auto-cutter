@@ -31,6 +31,7 @@ from urllib.parse import parse_qs, urlparse, urlunparse
 from image_cropper.errors import ImageCropperError
 from image_cropper.sitsi_api import SortitoutsiAPI
 from image_cropper.sitsi_client import (  # re-exported for tests
+    normalize_cookie_string,
     validate_cookie_string,
     validate_image_url,
 )
@@ -39,6 +40,7 @@ __all__ = [
     "strip_size_params",
     "safe_filename",
     "guess_extension",
+    "normalize_cookie_string",
     "validate_cookie_string",
     "validate_image_url",
     "main",
@@ -108,7 +110,7 @@ def main() -> None:
     )
     args = parser.parse_args()
 
-    cookie_str = os.environ.get("SITSI_COOKIE", "")
+    cookie_str = normalize_cookie_string(os.environ.get("SITSI_COOKIE", ""))
     if cookie_str:
         try:
             validate_cookie_string(cookie_str)

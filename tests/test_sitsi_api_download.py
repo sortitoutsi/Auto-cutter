@@ -163,7 +163,7 @@ def test_download_pairs_collision_gets_numbered_suffix(api, requests_mock, tiny_
         ({"url": url_a, "alt": "Same Name"}, _meta(1)),
         ({"url": url_b, "alt": "Same Name"}, _meta(2)),  # same alt → name collision
     ]
-    results = api._download_pairs(pairs, tmp_path)
+    results = api.download_entries(pairs, tmp_path)
 
     assert [r.ok for r in results] == [True, True]
     assert (tmp_path / "Same Name.png").exists()
@@ -183,7 +183,7 @@ def test_download_pairs_without_sidecars(api, requests_mock, tiny_png_bytes, tmp
         "downloaded_at": "2026-01-01T00:00:00+00:00",
     }
 
-    results = api._download_pairs([({"url": url, "alt": "No Sidecar"}, meta)], tmp_path, write_sidecars=False)
+    results = api.download_entries([({"url": url, "alt": "No Sidecar"}, meta)], tmp_path, write_sidecars=False)
 
     assert results[0].ok
     assert (tmp_path / "No Sidecar.png").exists()
@@ -203,7 +203,7 @@ def test_unsafe_alt_names_are_sanitised(api, requests_mock, tiny_png_bytes, tmp_
         "downloaded_at": "2026-01-01T00:00:00+00:00",
     }
 
-    results = api._download_pairs([({"url": url, "alt": meta["alt"]}, meta)], tmp_path)
+    results = api.download_entries([({"url": url, "alt": meta["alt"]}, meta)], tmp_path)
 
     assert results[0].ok
     assert results[0].path is not None

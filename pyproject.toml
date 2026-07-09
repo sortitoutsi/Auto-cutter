@@ -148,6 +148,19 @@ disallow_untyped_defs = true
 warn_return_any = true
 no_implicit_optional = true
 
+# The sortitoutsi client layer is fully annotated and held to strict rules.
+[[tool.mypy.overrides]]
+module = "image_cropper.sitsi_client"
+disallow_untyped_defs = true
+warn_return_any = true
+no_implicit_optional = true
+
+[[tool.mypy.overrides]]
+module = "image_cropper.sitsi_api"
+disallow_untyped_defs = true
+warn_return_any = true
+no_implicit_optional = true
+
 # Pipeline modules get strict mode flipped on one at a time as they're
 # converted to the new typed-result / value-object contracts.
 [[tool.mypy.overrides]]

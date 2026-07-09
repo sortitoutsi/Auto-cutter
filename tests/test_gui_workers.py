@@ -18,7 +18,7 @@ pytest.importorskip("pytestqt", reason="GUI tests need pytest-qt")
 from PySide6.QtCore import Qt  # noqa: E402
 
 from image_cropper import gui  # noqa: E402
-from image_cropper.sitsi_api import DownloadResult  # noqa: E402
+from image_cropper.sitsi_api import DownloadResult, QueueFilters, SortitoutsiAPI  # noqa: E402
 from image_cropper.types import SubmitResult  # noqa: E402
 
 QUEUE_URL = "https://sortitoutsi.net/graphics/submissions/1/queue?type=source&status=pending&sort=submitted_at-desc&submit=1"
@@ -57,16 +57,16 @@ class FakeDownloadAPI:
         self.scrape_calls: list[tuple] = []
         FakeDownloadAPI.instances.append(self)
 
-    def _scrape_queue(self, max_images: int = 50, skip: int = 0):
+    def scrape_queue(self, max_images: int = 50, skip: int = 0, filters=None):
         if FakeDownloadAPI.scrape_exc is not None:
             raise FakeDownloadAPI.scrape_exc
-        self.scrape_calls.append(("queue", max_images, skip))
+        self.scrape_calls.append(("queue", max_images, skip, filters))
         return FakeDownloadAPI.pairs
 
-    def _scrape_collection(self, url: str, statuses: set[str], max_images: int = 50):
+    def scrape_collection(self, url: str, statuses=None, max_images: int = 50):
         if FakeDownloadAPI.scrape_exc is not None:
             raise FakeDownloadAPI.scrape_exc
-        self.scrape_calls.append(("collection", url, frozenset(statuses), max_images))
+        self.scrape_calls.append(("collection", url, frozenset(statuses or set()), max_images))
         return FakeDownloadAPI.pairs
 
     def download_image(self, url: str, dest: Path) -> DownloadResult:
@@ -74,6 +74,11 @@ class FakeDownloadAPI:
             return DownloadResult(ok=False, path=None, submission_id=None, url=url, message="boom")
         dest.write_bytes(b"\x89PNG fake")
         return DownloadResult(ok=True, path=dest, submission_id=None, url=url, message="saved")
+
+    # Exercise the real download loop (filenames, sidecars, progress) against
+    # this fake's controllable download_image.
+    def download_entries(self, pairs, dest_dir, write_sidecars=True, progress=None):
+        return SortitoutsiAPI.download_entries(self, pairs, dest_dir, write_sidecars, progress)
 
 
 @pytest.fixture
@@ -104,15 +109,19 @@ def _run_worker(qtbot, worker) -> tuple[list, list, list]:
 # ---------------------------------------------------------------------------
 
 
-def test_download_worker_queue_routing(qtbot, fake_download_api, tmp_path):
-    worker = gui.DownloadWorker(QUEUE_URL, tmp_path, cookie_str="laravel_session=abc", skip=7)
+def test_download_worker_queue_routing_passes_filters(qtbot, fake_download_api, tmp_path):
+    filters = QueueFilters(status="completed", sort="submitted_at-asc", submitted_by_id=42)
+    worker = gui.DownloadWorker(
+        tmp_path, "laravel_session=abc", mode="queue", filters=filters, skip=7
+    )
 
     args, progress, _log = _run_worker(qtbot, worker)
 
     assert args == [2, str(tmp_path)]
     (api,) = fake_download_api.instances
     assert api.cookie_str == "laravel_session=abc"
-    assert api.scrape_calls == [("queue", 50, 7)]
+    # the user's filter selection reaches the scraper (previously dropped)
+    assert api.scrape_calls == [("queue", 50, 7, filters)]
     assert progress == [(0, 2), (1, 2), (2, 2)]
     # files + sidecars written
     assert (tmp_path / "alpha.png").exists()
@@ -122,7 +131,9 @@ def test_download_worker_queue_routing(qtbot, fake_download_api, tmp_path):
 
 
 def test_download_worker_collection_routing(qtbot, fake_download_api, tmp_path):
-    worker = gui.DownloadWorker(COLLECTION_URL, tmp_path, cookie_str="laravel_session=abc")
+    worker = gui.DownloadWorker(
+        tmp_path, "laravel_session=abc", mode="collection", collection_url=COLLECTION_URL
+    )
 
     args, _progress, _log = _run_worker(qtbot, worker)
 
@@ -132,7 +143,7 @@ def test_download_worker_collection_routing(qtbot, fake_download_api, tmp_path):
 
 
 def test_download_worker_anonymous_cookie_fallback(qtbot, fake_download_api, tmp_path):
-    worker = gui.DownloadWorker(QUEUE_URL, tmp_path, cookie_str="")
+    worker = gui.DownloadWorker(tmp_path, "", mode="queue")
 
     _run_worker(qtbot, worker)
 
@@ -142,7 +153,7 @@ def test_download_worker_anonymous_cookie_fallback(qtbot, fake_download_api, tmp
 
 def test_download_worker_continues_after_item_failure(qtbot, fake_download_api, tmp_path):
     fake_download_api.fail_urls = {"https://sortitoutsi.b-cdn.net/uploads/alpha.png"}
-    worker = gui.DownloadWorker(QUEUE_URL, tmp_path, cookie_str="laravel_session=abc")
+    worker = gui.DownloadWorker(tmp_path, "laravel_session=abc", mode="queue")
 
     args, progress, log = _run_worker(qtbot, worker)
 
@@ -156,7 +167,7 @@ def test_download_worker_continues_after_item_failure(qtbot, fake_download_api, 
 
 def test_download_worker_empty_scrape_finishes_zero(qtbot, fake_download_api, tmp_path):
     fake_download_api.pairs = []
-    worker = gui.DownloadWorker(QUEUE_URL, tmp_path, cookie_str="")
+    worker = gui.DownloadWorker(tmp_path, "", mode="queue")
 
     args, _progress, log = _run_worker(qtbot, worker)
 
@@ -166,7 +177,7 @@ def test_download_worker_empty_scrape_finishes_zero(qtbot, fake_download_api, tm
 
 def test_download_worker_exception_finishes_zero(qtbot, fake_download_api, tmp_path):
     fake_download_api.scrape_exc = RuntimeError("scrape blew up")
-    worker = gui.DownloadWorker(QUEUE_URL, tmp_path, cookie_str="")
+    worker = gui.DownloadWorker(tmp_path, "", mode="queue")
 
     args, _progress, log = _run_worker(qtbot, worker)
 

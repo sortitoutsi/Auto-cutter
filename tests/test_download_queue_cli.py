@@ -117,8 +117,20 @@ def test_collection_mode_rejects_unparseable_url(fake_api, monkeypatch, tmp_path
     assert "could not parse collection ID" in capsys.readouterr().err
 
 
+def test_bare_value_cookie_is_normalized(fake_api, monkeypatch, tmp_path):
+    # A pasted bare value (no name) is wrapped with the session-cookie name
+    # rather than rejected, so it just works.
+    monkeypatch.setenv("SITSI_COOKIE", "rawSessionValue123")
+
+    _run_cli(monkeypatch, "--output", str(tmp_path))
+
+    (api,) = fake_api.instances
+    assert api.cookie_str == "sortitoutsi_session=rawSessionValue123"
+
+
 def test_invalid_cookie_exits(fake_api, monkeypatch, capsys):
-    monkeypatch.setenv("SITSI_COOKIE", "no pairs here at all")
+    # A named pair whose name is illegal is rejected even after normalization.
+    monkeypatch.setenv("SITSI_COOKIE", "bad name=value")
 
     with pytest.raises(SystemExit) as exc:
         _run_cli(monkeypatch)

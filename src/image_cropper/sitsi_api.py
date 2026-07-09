@@ -16,6 +16,7 @@ import json
 import logging
 import re
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -46,17 +47,38 @@ _CLOUDFLARE_HELP = (
     "and set SITSI_USER_AGENT to your browser's exact User-Agent."
 )
 
-# ── URL templates (all constructed from IDs; never passed by callers) ──────────
+# ── URL templates (all constructed from IDs/filters; never raw caller input) ───
 
-_QUEUE_URL: str = (
-    f"{BASE_URL}/graphics/submissions/1/queue"
-    "?type=source&status=pending&megapack_status=&inpack=&new_player="
-    "&game_item_id=&submitted_by_id=&sort=submitted_at-desc&submit=1"
-)
+_QUEUE_BASE: str = f"{BASE_URL}/graphics/submissions/1/queue"
 _COLLECTION_URL_TPL: str = f"{BASE_URL}/graphics/submissions/collection/{{collection_id}}"
 _SUBMIT_CUTOUT_URL_TPL: str = f"{BASE_URL}/graphics/submissions/create/1?response_to_id={{submission_id}}"
 
 SIDECAR_SUFFIX: str = ".sitsi.json"
+
+# progress(done, total, result) — invoked after each item in download_entries
+ProgressFn = Callable[[int, int, "DownloadResult"], None]
+
+
+@dataclass(frozen=True)
+class QueueFilters:
+    """Filters for the pending-submissions queue.
+
+    Mirrors the queue page's own query parameters so the GUI's filter
+    widgets actually take effect (previously the queue URL was hard-coded to
+    ``status=pending`` and any GUI selection was silently ignored).
+    """
+
+    status: str = "pending"  # pending | in_progress | completed | rejected
+    sort: str = "submitted_at-desc"  # submitted_at-desc | submitted_at-asc
+    submitted_by_id: int | None = None
+
+    def to_url(self) -> str:
+        return (
+            f"{_QUEUE_BASE}?type=source&status={self.status}"
+            "&megapack_status=&inpack=&new_player=&game_item_id="
+            f"&submitted_by_id={self.submitted_by_id or ''}"
+            f"&sort={self.sort}&submit=1"
+        )
 
 
 # ── Result types ───────────────────────────────────────────────────────────────
@@ -198,13 +220,15 @@ class SortitoutsiAPI:
         if statuses is None:
             statuses = {"pending", "in_progress"}
         collection_url = _COLLECTION_URL_TPL.format(collection_id=collection_id)
-        pairs = self._scrape_collection(collection_url, statuses=statuses, max_images=max_images)
-        return self._download_pairs(pairs, dest_dir, write_sidecars=write_sidecars)
+        pairs = self.scrape_collection(collection_url, statuses=statuses, max_images=max_images)
+        return self.download_entries(pairs, dest_dir, write_sidecars=write_sidecars)
 
-    def download_queue(self, dest_dir: Path, max_images: int = 50) -> list[DownloadResult]:
-        """Download source images from the global pending submissions queue."""
-        pairs = self._scrape_queue(max_images=max_images)
-        return self._download_pairs(pairs, dest_dir, write_sidecars=True)
+    def download_queue(
+        self, dest_dir: Path, max_images: int = 50, filters: QueueFilters | None = None
+    ) -> list[DownloadResult]:
+        """Download source images from the submissions queue."""
+        pairs = self.scrape_queue(max_images=max_images, filters=filters)
+        return self.download_entries(pairs, dest_dir, write_sidecars=True)
 
     # ── Submit operations ──────────────────────────────────────────────────────
 
@@ -310,19 +334,28 @@ class SortitoutsiAPI:
             message=f"unexpected response HTTP {resp.status_code}{detail}",
         )
 
-    # ── Scraping internals ─────────────────────────────────────────────────────
+    # ── Scraping ───────────────────────────────────────────────────────────────
 
-    def _scrape_queue(self, max_images: int = 50, skip: int = 0) -> list[tuple[QueueEntry, SubmissionMeta]]:
-        """Scrape the global submissions queue, return up to *max_images* pairs.
+    def scrape_queue(
+        self,
+        max_images: int = 50,
+        skip: int = 0,
+        filters: QueueFilters | None = None,
+    ) -> list[tuple[QueueEntry, SubmissionMeta]]:
+        """Scrape the submissions queue, return up to *max_images* pairs.
 
-        *skip* entries are consumed and discarded before collecting results,
-        allowing callers to page through the queue in batches.
+        *filters* controls the status/sort/submitter query parameters (the
+        GUI passes the user's filter selections here). *skip* entries are
+        consumed and discarded before collecting results, letting callers
+        page through the queue in batches.
         """
+        filters = filters or QueueFilters()
+        queue_url = filters.to_url()
         results: list[tuple[QueueEntry, SubmissionMeta]] = []
         seen_urls: set[str] = set()
         skipped = 0
         page = 1
-        base_url = _QUEUE_URL.rstrip("&")
+        base_url = queue_url.rstrip("&")
 
         while len(results) < max_images:
             paged_url = f"{base_url}&page={page}"
@@ -377,7 +410,7 @@ class SortitoutsiAPI:
                     "alt": alt,
                     "status": "pending",
                     "image_type": "source",
-                    "collection_url": _QUEUE_URL,
+                    "collection_url": queue_url,
                     "downloaded_at": datetime.now(tz=UTC).isoformat(),
                 }
                 results.append((entry, meta))
@@ -398,13 +431,19 @@ class SortitoutsiAPI:
 
         return results[:max_images]
 
-    def _scrape_collection(
+    def scrape_collection(
         self,
         collection_url: str,
-        statuses: set[str],
+        statuses: set[str] | None = None,
         max_images: int = 50,
     ) -> list[tuple[QueueEntry, SubmissionMeta]]:
-        """Scrape a collection page, filtering rows by *statuses*."""
+        """Scrape a collection page, filtering rows by *statuses*.
+
+        *statuses* defaults to ``{"pending", "in_progress"}`` when ``None``.
+        """
+        validate_sitsi_url(collection_url)
+        if statuses is None:
+            statuses = {"pending", "in_progress"}
         results: list[tuple[QueueEntry, SubmissionMeta]] = []
         page = 1
 
@@ -498,14 +537,24 @@ class SortitoutsiAPI:
 
         return results[:max_images]
 
-    def _download_pairs(
+    def download_entries(
         self,
         pairs: list[tuple[QueueEntry, SubmissionMeta]],
         dest_dir: Path,
         write_sidecars: bool = True,
+        progress: ProgressFn | None = None,
     ) -> list[DownloadResult]:
+        """Download every ``(entry, meta)`` pair into *dest_dir*.
+
+        Filenames come from each entry's alt text (collisions get a numeric
+        suffix). When *write_sidecars* is true a ``.sitsi.json`` metadata file
+        is written next to each successful download. *progress*, if given, is
+        called as ``progress(done, total, result)`` after each item — the GUI
+        uses it to drive its progress bar and log.
+        """
         dest_dir.mkdir(parents=True, exist_ok=True)
         results: list[DownloadResult] = []
+        total = len(pairs)
 
         for i, (entry, meta) in enumerate(pairs, 1):
             url = entry["url"]
@@ -526,9 +575,11 @@ class SortitoutsiAPI:
                 result.path.with_suffix(SIDECAR_SUFFIX).write_text(json.dumps(meta, indent=2), encoding="utf-8")
 
             results.append(result)
+            if progress is not None:
+                progress(i, total, result)
             time.sleep(0.2)
 
         return results
 
 
-__all__ = ["SortitoutsiAPI", "DownloadResult"]
+__all__ = ["SortitoutsiAPI", "DownloadResult", "QueueFilters", "ProgressFn"]

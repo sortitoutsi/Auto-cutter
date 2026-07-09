@@ -15,6 +15,7 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
+from urllib.parse import urlparse
 
 from PySide6.QtCore import (
     QRectF,
@@ -65,8 +66,8 @@ from PySide6.QtWidgets import (
 
 from image_cropper.errors import ValidationError
 from image_cropper.pipeline.submit_cutout import load_metadata
-from image_cropper.sitsi_api import SortitoutsiAPI
-from image_cropper.sitsi_client import validate_cookie_string
+from image_cropper.sitsi_api import QueueFilters, SortitoutsiAPI
+from image_cropper.sitsi_client import normalize_cookie_string, validate_cookie_string
 
 # ── paths ──────────────────────────────────────────────────────────────────────
 PYTHON = sys.executable  # GUI must be launched from the same venv as the scripts
@@ -459,9 +460,10 @@ class SubmitWorker(QThread):
 class DownloadWorker(QThread):
     """Background thread that scrapes and downloads source images from sortitoutsi.net.
 
-    Routes automatically based on the URL:
-    - URLs containing ``/queue`` use ``collect_image_entries()`` (no auth needed).
-    - Other URLs use ``collect_collection_entries()`` (requires session cookie).
+    Two explicit modes (no URL sniffing):
+    - ``mode="queue"``: scrape the pending queue using *filters* (the user's
+      status/sort/submitter selections actually take effect here).
+    - ``mode="collection"``: scrape the given *collection_url*.
 
     A ``.sitsi.json`` sidecar is written next to every downloaded image so
     ``submit_cutout()`` can post the finished cutout back without the user
@@ -479,34 +481,34 @@ class DownloadWorker(QThread):
 
     def __init__(
         self,
-        source_url: str,
         out_dir: Path,
         cookie_str: str = "",
+        *,
+        mode: str = "queue",
+        filters: QueueFilters | None = None,
+        collection_url: str = "",
         skip: int = 0,
         parent=None,
     ):
         super().__init__(parent)
-        self.source_url = source_url
-        self.cookie_str = cookie_str
         self.out_dir = out_dir
+        self.cookie_str = cookie_str
+        self.mode = mode
+        self.filters = filters
+        self.collection_url = collection_url
         self.skip = skip
 
     def run(self):
-        import json
-        import time
-
         try:
-            cookie = self.cookie_str or "session=anonymous"
-            api = SortitoutsiAPI(cookie)
+            api = SortitoutsiAPI(self.cookie_str or "session=anonymous")
 
-            is_queue = "/queue" in self.source_url
-            if is_queue:
+            if self.mode == "queue":
                 self.log.emit("Fetching queue…")
-                pairs = api._scrape_queue(max_images=50, skip=self.skip)
+                pairs = api.scrape_queue(max_images=50, skip=self.skip, filters=self.filters)
             else:
                 self.log.emit("Scraping collection…")
-                pairs = api._scrape_collection(
-                    self.source_url, statuses={"pending", "in_progress"}, max_images=50
+                pairs = api.scrape_collection(
+                    self.collection_url, statuses={"pending", "in_progress"}, max_images=50
                 )
 
             if not pairs:
@@ -516,32 +518,17 @@ class DownloadWorker(QThread):
 
             self.log.emit(f"  Found {len(pairs)} source image(s). Downloading…")
             self.progress.emit(0, len(pairs))
-            self.out_dir.mkdir(parents=True, exist_ok=True)
 
-            ok = 0
-            for i, (entry, meta) in enumerate(pairs, 1):
-                url = entry["url"]
-                alt = entry["alt"]
-                from image_cropper.sitsi_api import _guess_extension, _safe_filename
-                ext = _guess_extension(url, "")
-                base = _safe_filename(alt)
-                filename = base if base.lower().endswith(ext.lower()) else base + ext
-                dest = self.out_dir / filename
-                if dest.exists():
-                    dest = self.out_dir / f"{Path(filename).stem}_{i}{ext}"
-
-                result = api.download_image(url, dest)
+            def _on_progress(done: int, total: int, result) -> None:
                 if result.ok and result.path:
-                    result.path.with_suffix(".sitsi.json").write_text(
-                        json.dumps(meta, indent=2), encoding="utf-8"
-                    )
-                    self.log.emit(f"  [{i}/{len(pairs)}] {result.path.name}")
-                    ok += 1
+                    self.log.emit(f"  [{done}/{total}] {result.path.name}")
                 else:
-                    self.log.emit(f"  [{i}/{len(pairs)}] ERROR {alt}: {result.message}")
-                self.progress.emit(i, len(pairs))
-                time.sleep(0.2)
+                    name = Path(urlparse(result.url).path).name or "image"
+                    self.log.emit(f"  [{done}/{total}] ERROR {name}: {result.message}")
+                self.progress.emit(done, total)
 
+            results = api.download_entries(pairs, self.out_dir, progress=_on_progress)
+            ok = sum(1 for r in results if r.ok)
             self.finished.emit(ok, str(self.out_dir))
         except Exception as e:
             self.log.emit(f"  Download error: {e}")
@@ -1766,18 +1753,19 @@ class MainWindow(QMainWindow):
         if self._auto_fetch and not self._entries and not self._download_worker:
             self._auto_fetch_queue()
 
-    def _build_queue_url(self) -> str:
-        """Build the queue URL from the current filter widget values."""
-        status = self._status_combo.currentData()
-        sort = self._sort_combo.currentData()
-        by_id = self._submitter_edit.text().strip()
-        url = (
-            "https://sortitoutsi.net/graphics/submissions/1/queue"
-            f"?type=source&status={status}&sort={sort}&submit=1"
+    def _cookie_value(self) -> str:
+        """Normalised cookie string from the cookie field (bare value → named pair)."""
+        return normalize_cookie_string(self._cookie_edit.text())
+
+    def _current_filters(self) -> QueueFilters:
+        """Build QueueFilters from the current filter widget values."""
+        by_id_raw = self._submitter_edit.text().strip()
+        submitted_by_id = int(by_id_raw) if by_id_raw.isdigit() else None
+        return QueueFilters(
+            status=self._status_combo.currentData(),
+            sort=self._sort_combo.currentData(),
+            submitted_by_id=submitted_by_id,
         )
-        if by_id:
-            url += f"&submitted_by_id={by_id}"
-        return url
 
     def _auto_fetch_queue(self):
         """Fetch the queue with current filter settings and download to the output dir."""
@@ -1787,12 +1775,13 @@ class MainWindow(QMainWindow):
         self._queue_downloaded_count = 0
         self._fetch_more_btn.setEnabled(False)
         out_dir = Path(self._output_edit.text())
-        cookie_str = self._cookie_edit.text().strip()
-        queue_url = self._build_queue_url()
+        filters = self._current_filters()
         self._log_msg("\n── Fetching queue ──────────────────")
-        self._log_msg(f"  {queue_url}")
+        self._log_msg(f"  status={filters.status} sort={filters.sort} by={filters.submitted_by_id or '-'}")
         self._last_download_was_queue = True
-        self._download_worker = DownloadWorker(queue_url, out_dir, cookie_str=cookie_str)
+        self._download_worker = DownloadWorker(
+            out_dir, self._cookie_value(), mode="queue", filters=filters
+        )
         self._download_worker.log.connect(self._log_msg)
         self._download_worker.progress.connect(self._on_progress)
         self._download_worker.finished.connect(self._on_download_finished)
@@ -1806,14 +1795,15 @@ class MainWindow(QMainWindow):
             self._log_msg("Download already in progress.")
             return
         out_dir = Path(self._output_edit.text())
-        cookie_str = self._cookie_edit.text().strip()
-        queue_url = self._build_queue_url()
+        filters = self._current_filters()
         skip = self._queue_downloaded_count
         self._log_msg(f"\n── Fetching next 50 (skip {skip}) ──────────────────")
-        self._log_msg(f"  {queue_url}")
+        self._log_msg(f"  status={filters.status} sort={filters.sort} by={filters.submitted_by_id or '-'}")
         self._last_download_was_queue = True
         self._fetch_more_btn.setEnabled(False)
-        self._download_worker = DownloadWorker(queue_url, out_dir, cookie_str=cookie_str, skip=skip)
+        self._download_worker = DownloadWorker(
+            out_dir, self._cookie_value(), mode="queue", filters=filters, skip=skip
+        )
         self._download_worker.log.connect(self._log_msg)
         self._download_worker.progress.connect(self._on_progress)
         self._download_worker.finished.connect(self._on_download_finished)
@@ -1873,8 +1863,9 @@ class MainWindow(QMainWindow):
         self._log_msg(f"  {collection_url}")
 
         self._last_download_was_queue = False
-        cookie_str = self._cookie_edit.text().strip()
-        self._download_worker = DownloadWorker(collection_url, out_dir, cookie_str=cookie_str)
+        self._download_worker = DownloadWorker(
+            out_dir, self._cookie_value(), mode="collection", collection_url=collection_url
+        )
         self._download_worker.log.connect(self._log_msg)
         self._download_worker.progress.connect(self._on_progress)
         self._download_worker.finished.connect(self._on_download_finished)

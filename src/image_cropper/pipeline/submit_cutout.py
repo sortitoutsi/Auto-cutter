@@ -19,7 +19,7 @@ from typing import cast
 
 from image_cropper.errors import ImageCropperError, ValidationError
 from image_cropper.sitsi_api import SortitoutsiAPI
-from image_cropper.sitsi_client import validate_cookie_string
+from image_cropper.sitsi_client import normalize_cookie_string, validate_cookie_string
 from image_cropper.types import SubmissionMeta
 
 SIDECAR_SUFFIX: str = ".sitsi.json"
@@ -78,7 +78,7 @@ def main() -> None:
         submission_id = meta["submission_id"]
         print(f"Using submission ID {submission_id} from sidecar ({meta['alt']})")
 
-    cookie_str = os.environ.get("SITSI_COOKIE", "")
+    cookie_str = normalize_cookie_string(os.environ.get("SITSI_COOKIE", ""))
     try:
         if not cookie_str:
             raise ValidationError("Set SITSI_COOKIE to your sortitoutsi.net session cookies.")
