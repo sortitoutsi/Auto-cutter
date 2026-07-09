@@ -83,12 +83,12 @@ def _serve_pages(requests_mock, base: str, pages: dict[int, str], empty_html: st
 def test_download_queue_end_to_end(api, requests_mock, sitsi_html, tiny_png_bytes, tmp_path):
     _serve_pages(requests_mock, QUEUE_PATH, {1: sitsi_html("queue_p1.html")}, sitsi_html("queue_empty.html"))
     requests_mock.get(
-        f"{CDN}/uploads/sources/alpha_one.png",
+        f"{CDN}/uploads/media_2026/alpha_one.png",
         content=tiny_png_bytes,
         headers={"Content-Type": "image/png"},
     )
-    requests_mock.get(f"{CDN}/uploads/sources/bravo_two.jpg", content=tiny_png_bytes)
-    requests_mock.get(f"{CDN}/uploads/sources/charlie_three.webp", content=tiny_png_bytes)
+    requests_mock.get(f"{CDN}/uploads/media_2026/bravo_two.jpg", content=tiny_png_bytes)
+    requests_mock.get(f"{CDN}/uploads/media_2026/charlie_three.webp", content=tiny_png_bytes)
 
     results = api.download_queue(tmp_path, max_images=50)
 
@@ -129,9 +129,9 @@ def test_download_collection_end_to_end(api, requests_mock, sitsi_html, tiny_png
 
 def test_download_batch_continues_after_one_failure(api, requests_mock, sitsi_html, tiny_png_bytes, tmp_path):
     _serve_pages(requests_mock, QUEUE_PATH, {1: sitsi_html("queue_p1.html")}, sitsi_html("queue_empty.html"))
-    requests_mock.get(f"{CDN}/uploads/sources/alpha_one.png", status_code=500, text="boom")
-    requests_mock.get(f"{CDN}/uploads/sources/bravo_two.jpg", content=tiny_png_bytes)
-    requests_mock.get(f"{CDN}/uploads/sources/charlie_three.webp", content=tiny_png_bytes)
+    requests_mock.get(f"{CDN}/uploads/media_2026/alpha_one.png", status_code=500, text="boom")
+    requests_mock.get(f"{CDN}/uploads/media_2026/bravo_two.jpg", content=tiny_png_bytes)
+    requests_mock.get(f"{CDN}/uploads/media_2026/charlie_three.webp", content=tiny_png_bytes)
 
     results = api.download_queue(tmp_path, max_images=50)
 

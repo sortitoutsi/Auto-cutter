@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import contextlib
 import json
+import logging
 import re
 import time
 from dataclasses import dataclass
@@ -23,15 +24,27 @@ from urllib.parse import parse_qs, urlparse, urlunparse
 import requests
 from bs4 import BeautifulSoup, Tag
 
-from image_cropper.errors import ValidationError
+from image_cropper.errors import SitsiAccessError, ValidationError
 from image_cropper.sitsi_client import (
     BASE_URL,
     get_session,
+    is_cloudflare_challenge,
+    normalize_cookie_string,
     validate_cookie_string,
     validate_image_url,
     validate_sitsi_url,
 )
 from image_cropper.types import QueueEntry, SubmissionMeta, SubmitResult
+
+log = logging.getLogger("image_cropper.sitsi")
+
+_CLOUDFLARE_HELP = (
+    "sortitoutsi.net returned a Cloudflare bot-challenge instead of the page. "
+    "A plain HTTP client cannot solve it. In your logged-in browser open "
+    "DevTools -> Application -> Cookies, copy the FULL cookie header (it must "
+    "include cf_clearance alongside the session cookie), set it as SITSI_COOKIE, "
+    "and set SITSI_USER_AGENT to your browser's exact User-Agent."
+)
 
 # ── URL templates (all constructed from IDs; never passed by callers) ──────────
 
@@ -117,8 +130,22 @@ class SortitoutsiAPI:
     """
 
     def __init__(self, cookie_str: str) -> None:
+        cookie_str = normalize_cookie_string(cookie_str)
         validate_cookie_string(cookie_str)
         self._session: requests.Session = get_session(cookie_str)
+
+    def _get(self, url: str, **kwargs: object) -> requests.Response:
+        """GET *url*, converting a Cloudflare challenge into a clear error.
+
+        Every scrape/download GET goes through here so the challenge is
+        detected in one place and surfaced as an actionable
+        :class:`SitsiAccessError` instead of a silently-parsed 403 page.
+        """
+        resp = self._session.get(url, **kwargs)  # type: ignore[arg-type]
+        if is_cloudflare_challenge(resp):
+            log.error("Cloudflare challenge on %s (HTTP %s)", url, resp.status_code)
+            raise SitsiAccessError(_CLOUDFLARE_HELP)
+        return resp
 
     # ── Single-image download ──────────────────────────────────────────────────
 
@@ -194,7 +221,7 @@ class SortitoutsiAPI:
         validate_sitsi_url(form_url)
 
         try:
-            form_resp = self._session.get(form_url, timeout=30)
+            form_resp = self._get(form_url, timeout=30)
             form_resp.raise_for_status()
         except Exception as e:
             return SubmitResult(ok=False, submission_url=None, message=f"could not fetch form: {e}")
@@ -239,18 +266,49 @@ class SortitoutsiAPI:
 
     @staticmethod
     def _parse_submit_response(resp: requests.Response) -> SubmitResult:
+        """Decide success from the POST response.
+
+        Primary signal: a redirect chain that lands on a submission page
+        (``/graphics/submissions/show/<id>`` or ``.../<id>``). Laravel
+        redirects to the created record on success, and that wins even if
+        the body happens to contain the word "error" somewhere. Falls back
+        to a keyword heuristic on a 200/201 body.
+        """
         final_url = resp.url
-        if resp.status_code in (200, 201, 302):
+        redirected_to_submission = bool(resp.history) and bool(
+            re.search(r"/graphics/submissions/(show/)?\d+", final_url)
+        )
+        if redirected_to_submission:
+            return SubmitResult(
+                ok=True,
+                submission_url=final_url,
+                message=f"submitted successfully (redirected to {final_url})",
+            )
+
+        if resp.status_code in (200, 201):
             body = resp.text.lower()
             has_error = any(w in body for w in ("error", "invalid", "failed", "unauthorized", "unauthenticated"))
-            has_success = any(w in body for w in ("submission", "thank", "success", "created")) or resp.status_code in (201, 302)
+            has_success = any(w in body for w in ("submission", "thank", "success", "created")) or resp.status_code == 201
             if has_success and not has_error:
                 return SubmitResult(
                     ok=True,
                     submission_url=final_url if "submissions" in final_url else None,
                     message=f"submitted successfully (HTTP {resp.status_code})",
                 )
-        return SubmitResult(ok=False, submission_url=None, message=f"unexpected response HTTP {resp.status_code}")
+
+        # Failure: include the first inline error message the page shows, if any.
+        detail = ""
+        with contextlib.suppress(Exception):
+            soup = BeautifulSoup(resp.text, "html.parser")
+            alert = soup.select_one(".alert, .invalid-feedback, .alert-danger")
+            if isinstance(alert, Tag):
+                detail = f" — {alert.get_text(strip=True)[:200]}"
+        log.info("submit response HTTP %s at %s (%d bytes)", resp.status_code, final_url, len(resp.text))
+        return SubmitResult(
+            ok=False,
+            submission_url=None,
+            message=f"unexpected response HTTP {resp.status_code}{detail}",
+        )
 
     # ── Scraping internals ─────────────────────────────────────────────────────
 
@@ -268,8 +326,9 @@ class SortitoutsiAPI:
 
         while len(results) < max_images:
             paged_url = f"{base_url}&page={page}"
-            resp = self._session.get(paged_url, timeout=30)
+            resp = self._get(paged_url, timeout=30)
             if resp.status_code != 200:
+                log.warning("queue page %d returned HTTP %d; stopping", page, resp.status_code)
                 break
 
             soup = BeautifulSoup(resp.text, "html.parser")
@@ -326,6 +385,13 @@ class SortitoutsiAPI:
                     break
 
             if found_on_page == 0:
+                if page == 1:
+                    log.warning(
+                        "queue page 1 loaded (%d bytes) but no entries matched the "
+                        "expected layout — the site markup changed or the session is "
+                        "logged out/expired.",
+                        len(resp.text),
+                    )
                 break
             page += 1
             time.sleep(0.5)
@@ -344,8 +410,9 @@ class SortitoutsiAPI:
 
         while len(results) < max_images:
             paged_url = collection_url if page == 1 else f"{collection_url}?page={page}"
-            resp = self._session.get(paged_url, timeout=30)
+            resp = self._get(paged_url, timeout=30)
             if resp.status_code != 200:
+                log.warning("collection page %d returned HTTP %d; stopping", page, resp.status_code)
                 break
 
             soup = BeautifulSoup(resp.text, "html.parser")
@@ -418,6 +485,13 @@ class SortitoutsiAPI:
                     break
 
             if found_on_page == 0:
+                if page == 1:
+                    log.warning(
+                        "collection page 1 loaded (%d bytes) but no rows matched the "
+                        "expected layout or status filter — check the collection URL, "
+                        "the site markup, or your session.",
+                        len(resp.text),
+                    )
                 break
             page += 1
             time.sleep(0.5)

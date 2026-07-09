@@ -8,59 +8,94 @@
 </nav>
 <div class="queue-listing">
 
-  <div class="d-flex flex-md-row submission-entry">
-    <a class="lightgallery-link" href="https://sortitoutsi.b-cdn.net/uploads/sources/alpha_one.png?width=200&height=200">
-      <img src="https://sortitoutsi.b-cdn.net/uploads/sources/alpha_one.png?width=200&height=200" alt="Alpha One">
-    </a>
-    <div class="details">
-      <span class="gameitemname">Alpha One</span>
-      <a href="/graphics/submissions/show/9000001">View submission</a>
-      <a href="/browse/1/501">Alpha One profile</a>
-      <span class="status">Pending</span>
+  <!-- Structure mirrors the live sortitoutsi.net queue markup (sanitized). -->
+  <div class="d-flex flex-column flex-md-row">
+    <div class="media-preview">
+      <div class="media-images lightgallery" data-thumbs="1">
+        <a class="lightgallery-link"
+           data-download-url="https://sortitoutsi.net/media/1/download"
+           href="https://sortitoutsi.b-cdn.net/uploads/media_2026/alpha_one.png?width=200&height=200">
+          <img alt="alpha.png Thumbnail"
+               src="https://sortitoutsi.b-cdn.net/uploads/media_2026/alpha_one.png?width=100&height=100">
+        </a>
+      </div>
+      660x1038
+    </div>
+    <div class="submission-details">
+      <h5>
+        <a href="https://sortitoutsi.net/graphics/submissions/show/9000001">
+          <img src="https://sortitoutsi.b-cdn.net/uploads/iconface/iconface_1.png">
+          <span class="gameitemname">Alpha One</span>
+        </a>
+      </h5>
+      <a href="https://sortitoutsi.net/browse/1/501">Alpha One profile</a>
+      <button class="btn btn-warning" type="button">Pending</button>
     </div>
   </div>
 
-  <div class="d-flex flex-md-row submission-entry">
-    <a class="lightgallery-link" href="https://sortitoutsi.b-cdn.net/uploads/sources/bravo_two.jpg">
-      <img src="https://sortitoutsi.b-cdn.net/uploads/sources/bravo_two.jpg" alt="Bravo Two">
-    </a>
-    <div class="details">
-      <span class="gameitemname">Bravo Two</span>
-      <a href="/graphics/submissions/show/9000002">View submission</a>
-      <a href="/browse/1/502">Bravo Two profile</a>
-      <span class="status">Pending</span>
+  <div class="d-flex flex-column flex-md-row">
+    <div class="media-preview">
+      <div class="media-images lightgallery" data-thumbs="1">
+        <a class="lightgallery-link"
+           href="https://sortitoutsi.b-cdn.net/uploads/media_2026/bravo_two.jpg">
+          <img alt="bravo.jpg Thumbnail"
+               src="https://sortitoutsi.b-cdn.net/uploads/media_2026/bravo_two.jpg?width=100&height=100">
+        </a>
+      </div>
+    </div>
+    <div class="submission-details">
+      <h5>
+        <a href="https://sortitoutsi.net/graphics/submissions/show/9000002">
+          <span class="gameitemname">Bravo Two</span>
+        </a>
+      </h5>
+      <a href="https://sortitoutsi.net/browse/1/502">Bravo Two profile</a>
+      <button class="btn btn-warning" type="button">Pending</button>
     </div>
   </div>
 
-  <div class="d-flex flex-md-row submission-entry">
-    <a class="lightgallery-link" href="https://sortitoutsi.b-cdn.net/uploads/sources/charlie_three.webp">
-      <img src="https://sortitoutsi.b-cdn.net/uploads/sources/charlie_three.webp" alt="Charlie Three">
-    </a>
-    <div class="details">
-      <span class="gameitemname">Charlie Three</span>
-      <a href="/graphics/submissions/show/9000003">View submission</a>
-      <!-- no person link on purpose: person_id must be None -->
-      <span class="status">Pending</span>
+  <div class="d-flex flex-column flex-md-row">
+    <div class="media-preview">
+      <div class="media-images lightgallery" data-thumbs="1">
+        <a class="lightgallery-link"
+           href="https://sortitoutsi.b-cdn.net/uploads/media_2026/charlie_three.webp">
+          <img alt="charlie.webp Thumbnail"
+               src="https://sortitoutsi.b-cdn.net/uploads/media_2026/charlie_three.webp?width=100&height=100">
+        </a>
+      </div>
+    </div>
+    <div class="submission-details">
+      <h5>
+        <a href="https://sortitoutsi.net/graphics/submissions/show/9000003">
+          <span class="gameitemname">Charlie Three</span>
+        </a>
+      </h5>
+      <!-- no /browse/ person link on purpose: person_id must be None -->
+      <button class="btn btn-warning" type="button">Pending</button>
     </div>
   </div>
 
   <!-- entry with an off-domain image URL: must be skipped by the SSRF guard -->
-  <div class="d-flex flex-md-row submission-entry">
-    <a class="lightgallery-link" href="https://evil.example.com/steal.png">
-      <img src="https://evil.example.com/steal.png" alt="Evil Entry">
-    </a>
-    <div class="details">
-      <span class="gameitemname">Evil Entry</span>
-      <a href="/graphics/submissions/show/9000666">View submission</a>
+  <div class="d-flex flex-column flex-md-row">
+    <div class="media-preview">
+      <a class="lightgallery-link" href="https://evil.example.com/steal.png">
+        <img src="https://evil.example.com/steal.png" alt="Evil">
+      </a>
+    </div>
+    <div class="submission-details">
+      <h5><a href="https://sortitoutsi.net/graphics/submissions/show/9000666">
+        <span class="gameitemname">Evil Entry</span></a></h5>
     </div>
   </div>
 
-  <!-- gallery link without a submission link in its container: must be skipped -->
-  <div class="d-flex flex-md-row submission-entry">
-    <a class="lightgallery-link" href="https://sortitoutsi.b-cdn.net/uploads/sources/orphan.png">
-      <img src="https://sortitoutsi.b-cdn.net/uploads/sources/orphan.png" alt="Orphan">
-    </a>
-    <div class="details"><span class="gameitemname">Orphan</span></div>
+  <!-- gallery link whose container has no submission link: must be skipped -->
+  <div class="d-flex flex-column flex-md-row">
+    <div class="media-preview">
+      <a class="lightgallery-link" href="https://sortitoutsi.b-cdn.net/uploads/media_2026/orphan.png">
+        <img src="https://sortitoutsi.b-cdn.net/uploads/media_2026/orphan.png" alt="Orphan">
+      </a>
+    </div>
+    <div class="submission-details"><span class="gameitemname">Orphan</span></div>
   </div>
 
 </div>

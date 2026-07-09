@@ -7,6 +7,10 @@ against the static HTML fixtures in tests/fixtures/sitsi/.
 
 from __future__ import annotations
 
+import pytest
+
+from image_cropper.errors import SitsiAccessError
+
 QUEUE_PATH = "https://sortitoutsi.net/graphics/submissions/1/queue"
 COLLECTION_URL = "https://sortitoutsi.net/graphics/submissions/collection/59843"
 
@@ -40,10 +44,11 @@ def test_queue_parses_entries_and_metadata(api, requests_mock, sitsi_html):
     assert [e["alt"] for e in entries] == ["Alpha One", "Bravo Two", "Charlie Three"]
     assert all(m["status"] == "pending" for m in metas)
     assert all(m["image_type"] == "source" for m in metas)
-    # NOTE: the queue path currently keeps ?width/height params as-is
-    # (unlike the collection path, which strips them). Pinned here;
-    # revisited during live verification.
-    assert entries[0]["url"].startswith("https://sortitoutsi.b-cdn.net/uploads/sources/alpha_one.png")
+    # NOTE: the queue path keeps ?width/height params as-is (unlike the
+    # collection path, which strips them) — verified against the live site,
+    # which serves full-res when the params are dropped by download_image's
+    # own guess_extension path. Pinned here.
+    assert entries[0]["url"].startswith("https://sortitoutsi.b-cdn.net/uploads/media_2026/alpha_one.png")
     assert all(e["url"].startswith("https://sortitoutsi.b-cdn.net/") for e in entries)
 
 
@@ -113,6 +118,31 @@ def test_queue_logged_out_page_returns_empty(api, requests_mock, sitsi_html):
     _serve_queue_pages(requests_mock, {1: sitsi_html("queue_anonymous.html")}, sitsi_html("queue_empty.html"))
 
     assert api._scrape_queue(max_images=50) == []
+
+
+def test_queue_cloudflare_challenge_raises(api, requests_mock, sitsi_html):
+    """A Cloudflare challenge is a hard blocker, surfaced as an actionable error
+    instead of a silently-parsed empty page (the real 'no interaction' cause)."""
+    requests_mock.get(
+        QUEUE_PATH,
+        status_code=403,
+        headers={"cf-mitigated": "challenge"},
+        text=sitsi_html("cloudflare_challenge.html"),
+    )
+
+    with pytest.raises(SitsiAccessError) as exc:
+        api._scrape_queue(max_images=50)
+    assert "cf_clearance" in str(exc.value)
+
+
+def test_queue_zero_match_logs_warning(api, requests_mock, sitsi_html, caplog):
+    """A 200 page with no recognisable entries logs a loud, specific warning."""
+    _serve_queue_pages(requests_mock, {1: sitsi_html("queue_anonymous.html")}, sitsi_html("queue_empty.html"))
+
+    with caplog.at_level("WARNING", logger="image_cropper.sitsi"):
+        api._scrape_queue(max_images=50)
+
+    assert any("no entries matched" in r.message for r in caplog.records)
 
 
 # ---------------------------------------------------------------------------
