@@ -90,6 +90,11 @@ ic-center        = "image_cropper.pipeline.finalize_cutout:main"
 ic-submit        = "image_cropper.pipeline.submit_cutout:main"
 ic-download      = "image_cropper.pipeline.download_queue:main"
 
+[project.gui-scripts]
+# Same GUI entry point, but installed as a windowed executable on Windows
+# (no console window when launched from a shortcut).
+image-cropper-gui = "image_cropper.gui:main"
+
 [project.urls]
 Homepage = "https://github.com/Krissmed/image-cropper"
 

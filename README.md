@@ -29,7 +29,12 @@ cd image-cropper
 ./install.sh
 ```
 
-Launch:
+On macOS the installer also creates **/Applications/Image Cropper.app** —
+launch it from Spotlight, Launchpad, or the Dock like any other app; no
+terminal needed. (Skip with `./install.sh --no-app`; rebuild any time with
+`make app-lite install-app`.)
+
+From a shell it still works too:
 
 ```bash
 ./launch_gui.sh
@@ -45,12 +50,13 @@ cd image-cropper
 .\install.ps1
 ```
 
-Launch:
+The installer adds an **Image Cropper** entry to the Start Menu that launches
+the GUI without a console window. From a shell:
 
 ```powershell
 .\launch_gui.bat
 # or
-.venv\Scripts\image-cropper.exe
+.venv\Scripts\image-cropper-gui.exe
 ```
 
 ### Direct pip (any platform)
@@ -110,16 +116,17 @@ SITSI_COOKIE="laravel_session=…" ./pipeline.sh
 
 ---
 
-## Optional: standalone binary build
+## Optional: fully self-contained bundle
 
-For users who want a single double-clickable bundle (~3 GB because of
-PyTorch + MediaPipe + dlib):
+The launcher app above wraps the local `.venv`. For a bundle that runs on a
+machine *without* any install (~3 GB because of PyTorch + MediaPipe + dlib):
 
 ```bash
 # macOS / Linux
-./build_binary.sh
+make app            # or ./build_binary.sh
 # → dist/image-cropper/        (folder bundle)
 # → dist/image-cropper.app/    (macOS only)
+make install-app    # copy the app into /Applications
 
 # Windows (PowerShell)
 .\build_binary.ps1
@@ -127,6 +134,9 @@ PyTorch + MediaPipe + dlib):
 ```
 
 PyInstaller cannot cross-compile, so run the build on the target OS.
+Tagged releases (`v*`) also build both bundles in CI — see the
+**Release bundles** workflow artifacts, or the GitHub Release assets when the
+zip fits under GitHub's 2 GB limit.
 
 For most users, `./install.sh` (or `.\install.ps1`) is faster and lighter.
 
@@ -138,8 +148,9 @@ For most users, `./install.sh` (or `.\install.ps1`) is faster and lighter.
 image-cropper/
 ├── pyproject.toml              # package metadata + dependencies
 ├── install.sh / install.ps1    # cross-platform installers
-├── launch_gui.sh / .bat        # GUI launchers
-├── build_binary.sh / .ps1      # optional PyInstaller bundle
+├── launch_gui.sh / .bat        # GUI launchers (shell)
+├── scripts/make_launcher_app.sh# macOS launcher .app (make app-lite)
+├── build_binary.sh / .ps1      # self-contained PyInstaller bundle (make app)
 ├── image_cropper.spec          # PyInstaller config
 ├── pipeline.sh                 # end-to-end CLI orchestrator
 ├── src/image_cropper/

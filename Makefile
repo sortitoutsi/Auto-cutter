@@ -1,4 +1,4 @@
-.PHONY: install install-dev lint format typecheck test test-ml test-live test-gui coverage check run gui benchmark benchmark-update benchmark-generate clean
+.PHONY: install install-dev lint format typecheck test test-ml test-live test-gui coverage check run gui app app-lite install-app benchmark benchmark-update benchmark-generate clean
 
 PYTHON ?= python3.13
 VENV   := .venv
@@ -53,6 +53,24 @@ run:
 
 gui:
 	$(VENV)/bin/image-cropper
+
+# --- standalone app ---
+# Lightweight double-clickable launcher .app wrapping the venv (macOS, instant)
+app-lite:
+	./scripts/make_launcher_app.sh $(VENV)
+
+# Full self-contained PyInstaller bundle (~3 GB, slow; for distribution)
+app:
+	./build_binary.sh $(VENV)
+
+# Copy the built app into /Applications (prefers the full bundle if present)
+install-app:
+	@if [ -d "dist/image-cropper.app" ]; then SRC="dist/image-cropper.app"; \
+	elif [ -d "dist/Image Cropper.app" ]; then SRC="dist/Image Cropper.app"; \
+	else echo "No app built yet — run 'make app-lite' or 'make app' first."; exit 1; fi; \
+	rm -rf "/Applications/Image Cropper.app"; \
+	cp -R "$$SRC" "/Applications/Image Cropper.app"; \
+	echo "Installed: /Applications/Image Cropper.app"
 
 # --- benchmark ---
 # CI check: regenerate synthetic goldens, compare to committed baseline.json

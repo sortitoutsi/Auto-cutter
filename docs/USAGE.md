@@ -1,5 +1,20 @@
 # Usage guide
 
+## Launching the GUI
+
+No terminal required after installing:
+
+- **macOS** — `./install.sh` installs `/Applications/Image Cropper.app`
+  (rebuild with `make app-lite install-app`). A fully self-contained bundle
+  (no venv needed) is `make app install-app`.
+- **Windows** — `.\install.ps1` adds an **Image Cropper** Start Menu shortcut
+  using the windowed `image-cropper-gui.exe` (no console flash).
+
+From a shell: `./launch_gui.sh` / `.\launch_gui.bat`, or `image-cropper` on
+PATH.
+
+---
+
 ## pipeline.sh — end-to-end
 
 ```
