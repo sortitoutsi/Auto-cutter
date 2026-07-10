@@ -46,7 +46,10 @@ __all__ = [
     "main",
 ]
 
-INPUT_DIR: Path = Path(__file__).parent.parent.parent.parent / "input"
+# Default download target; overridable so installed (non-repo) runs work.
+INPUT_DIR: Path = Path(
+    os.environ.get("SITSI_INPUT_DIR", str(Path.home() / "image-cropper-output" / "input"))
+)
 MAX_IMAGES: int = 50
 
 
