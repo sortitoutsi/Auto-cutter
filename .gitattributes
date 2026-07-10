@@ -1,0 +1,41 @@
+# Normalize line endings: LF in the repo for everything Git detects as text.
+* text=auto
+
+# Explicit LF for cross-platform source and config files
+*.py       text eol=lf
+*.sh       text eol=lf
+*.toml     text eol=lf
+*.yml      text eol=lf
+*.yaml     text eol=lf
+*.json     text eol=lf
+*.md       text eol=lf
+*.html     text eol=lf
+*.spec     text eol=lf
+Makefile   text eol=lf
+
+# Windows scripts need CRLF
+*.bat      text eol=crlf
+*.ps1      text eol=crlf
+
+# Binary files — never diff or normalize
+*.png      binary
+*.jpg      binary
+*.jpeg     binary
+*.webp     binary
+*.task     binary
+*.dat      binary
+*.tflite   binary
+
+# Keep captured HTML fixtures out of GitHub language statistics
+tests/fixtures/** linguist-vendored
+
+# Exclude dev-only paths from `git archive` tarballs
+tests/                  export-ignore
+benchmarks/             export-ignore
+.github/                export-ignore
+.gitattributes          export-ignore
+.gitignore              export-ignore
+.editorconfig           export-ignore
+.pre-commit-config.yaml export-ignore
+renovate.json           export-ignore
+AI-NOTICE.md            export-ignore
