@@ -1,5 +1,20 @@
 # Usage guide
 
+## Launching the GUI
+
+No terminal required after installing:
+
+- **macOS** — `./install.sh` installs `/Applications/Image Cropper.app`
+  (rebuild with `make app-lite install-app`). A fully self-contained bundle
+  (no venv needed) is `make app install-app`.
+- **Windows** — `.\install.ps1` adds an **Image Cropper** Start Menu shortcut
+  using the windowed `image-cropper-gui.exe` (no console flash).
+
+From a shell: `./launch_gui.sh` / `.\launch_gui.bat`, or `image-cropper` on
+PATH.
+
+---
+
 ## pipeline.sh — end-to-end
 
 ```
@@ -30,13 +45,34 @@ All scripts default to `output/<stage>/` when run without arguments.
 Downloads up to 50 pending source images from the sortitoutsi.net submission queue.
 
 ```bash
-SITSI_COOKIE="laravel_session=…" python download_queue.py
+SITSI_COOKIE="sortitoutsi_session=…; cf_clearance=…" python -m image_cropper.pipeline.download_queue
+# collection mode:
+SITSI_COOKIE="…" python -m image_cropper.pipeline.download_queue \
+    --collection https://sortitoutsi.net/graphics/submissions/collection/59843
 ```
 
-Output: `input/<alt-name>.<ext>`
+Output: `input/<alt-name>.<ext>` plus a `<alt-name>.sitsi.json` sidecar that
+records the submission id (so `submit_cutout` can post the finished cutout back
+without you re-entering it).
 
-Requires the `SITSI_COOKIE` environment variable (session cookies from your
-browser). See README for how to extract them.
+#### The `SITSI_COOKIE` cookie
+
+sortitoutsi.net is behind **Cloudflare bot management**. A plain HTTP client
+that trips the challenge gets a `403` "Just a moment…" page; the tools detect
+this and print an actionable error rather than silently finding nothing.
+
+To get a cookie that works:
+
+1. Log in to sortitoutsi.net in your browser.
+2. Open DevTools → Application → Cookies → `sortitoutsi.net`.
+3. Copy the **full** cookie header — it must include `cf_clearance` alongside
+   the session cookie, e.g.
+   `SITSI_COOKIE="sortitoutsi_session=…; cf_clearance=…"`.
+4. Because Cloudflare binds `cf_clearance` to the browser that solved the
+   challenge, also set `SITSI_USER_AGENT` to that browser's exact User-Agent.
+
+Shortcut: if you paste a single bare value (no `name=`), it is automatically
+wrapped as `sortitoutsi_session=<value>`.
 
 ---
 
@@ -180,3 +216,34 @@ python finalize_cutout.py <input> [output]
 | `output` | `<input_dir>_finalized/` (directory) or `<stem>_final.png` (file) |
 
 Fully transparent images are skipped.
+
+---
+
+### submit_cutout.py
+
+Uploads a finished cutout back to sortitoutsi.net as a response to its source
+submission.
+
+```bash
+SITSI_COOKIE="…" python -m image_cropper.pipeline.submit_cutout output/final/<name>_final.png
+```
+
+The submission id is read from the `.sitsi.json` sidecar written at download
+time (or pass `--submission-id N`). Requires `SITSI_COOKIE` (see
+[the cookie notes above](#the-sitsi_cookie-cookie)).
+
+---
+
+## Testing
+
+```bash
+make test        # fast, offline: unit + HTTP-mocked sitsi + pytest-qt GUI
+make test-ml     # opt-in: mediapipe/dlib pipeline smoke tests (-m ml)
+make test-live   # opt-in: read-only GET checks vs sortitoutsi.net (needs SITSI_COOKIE)
+make coverage    # offline suite with coverage report
+make check       # ruff + mypy + make test (CI gate)
+```
+
+`make test-live` never mutates the site — an autouse guard blocks every
+non-GET verb. Regenerate the sanitized HTML test fixtures with
+`scripts/capture_sitsi_fixtures.py` (GET-only; aborts if the cookie would leak).

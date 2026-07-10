@@ -41,6 +41,17 @@ class PipelineError(ImageCropperError):
     """Raised when a pipeline stage cannot continue because a prior stage's output is missing or malformed."""
 
 
+class SitsiAccessError(ImageCropperError):
+    """Raised when sortitoutsi.net cannot be reached as a logged-in user.
+
+    The common cause is the Cloudflare "Just a moment…" bot challenge: a
+    plain HTTP client cannot solve the JavaScript challenge, so every page
+    comes back as a 403 interstitial instead of real content. The message
+    explains the concrete action the user must take (supply a full browser
+    cookie header including ``cf_clearance`` and a matching User-Agent).
+    """
+
+
 __all__ = [
     "ImageCropperError",
     "ValidationError",
@@ -48,4 +59,5 @@ __all__ = [
     "ModelError",
     "BackgroundRemovalError",
     "PipelineError",
+    "SitsiAccessError",
 ]

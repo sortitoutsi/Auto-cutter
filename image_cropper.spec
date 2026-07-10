@@ -18,10 +18,14 @@
 #   * For most users `pip install .` is a better distribution path.
 
 import sys
+import tomllib
 from pathlib import Path
 from PyInstaller.utils.hooks import collect_data_files, collect_submodules
 
 block_cipher = None
+
+with open("pyproject.toml", "rb") as f:
+    VERSION = tomllib.load(f)["project"]["version"]
 
 # Resolve package data: the bundled MediaPipe model.
 datas = collect_data_files("image_cropper", subdir="data")
@@ -95,9 +99,12 @@ if sys.platform == "darwin":
         icon=None,
         bundle_identifier="com.krissmed.imagecropper",
         info_plist={
+            "CFBundleName": "Image Cropper",
+            "CFBundleDisplayName": "Image Cropper",
             "NSHighResolutionCapable": True,
             "NSRequiresAquaSystemAppearance": False,
             "LSMinimumSystemVersion": "11.0",
-            "CFBundleShortVersionString": "0.1.0",
+            "CFBundleShortVersionString": VERSION,
+            "CFBundleVersion": VERSION,
         },
     )

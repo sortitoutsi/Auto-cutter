@@ -1,191 +1,187 @@
-"""Unit tests for sitsi_client.py.
-
-All tests are offline; no real HTTP calls are made.
-"""
+"""Tests for the low-level sitsi_client session/validator helpers."""
 
 from __future__ import annotations
 
-from unittest.mock import MagicMock, patch
-
 import pytest
-from bs4 import BeautifulSoup
 
 from image_cropper.errors import ValidationError
 from image_cropper.sitsi_client import (
     ALLOWED_HOSTS,
     BASE_URL,
-    get_csrf_token,
-    get_hidden_form_fields,
+    DEFAULT_SESSION_COOKIE_NAME,
+    DEFAULT_USER_AGENT,
     get_session,
+    is_cloudflare_challenge,
+    normalize_cookie_string,
     validate_cookie_string,
     validate_image_url,
     validate_sitsi_url,
 )
 
-
-# ── validate_cookie_string ────────────────────────────────────────────────────
-
-
-def test_cookie_string_single_pair() -> None:
-    assert validate_cookie_string("session=abc123") == "session=abc123"
+# ---------------------------------------------------------------------------
+# get_session
+# ---------------------------------------------------------------------------
 
 
-def test_cookie_string_multiple_pairs() -> None:
-    raw = "laravel_session=abc; remember_web=xyz"
-    assert validate_cookie_string(raw) == raw
+def test_session_sets_cookies_on_sitsi_domain() -> None:
+    session = get_session("laravel_session=abc123; remember_web_x=yz")
+
+    cookies = {c.name: c for c in session.cookies}
+    assert cookies["laravel_session"].value == "abc123"
+    assert cookies["remember_web_x"].value == "yz"
+    assert all(c.domain.endswith("sortitoutsi.net") for c in session.cookies)
 
 
-def test_cookie_string_empty_raises() -> None:
-    with pytest.raises(ValidationError, match="empty"):
-        validate_cookie_string("")
+def test_session_has_browser_headers() -> None:
+    session = get_session("laravel_session=abc")
 
-
-def test_cookie_string_whitespace_only_raises() -> None:
-    with pytest.raises(ValidationError, match="empty"):
-        validate_cookie_string("   ")
-
-
-def test_cookie_string_no_valid_pairs_raises() -> None:
-    with pytest.raises(ValidationError, match="no valid name=value"):
-        validate_cookie_string("not a cookie at all")
-
-
-# ── validate_image_url / validate_sitsi_url ───────────────────────────────────
-
-
-@pytest.mark.parametrize("fn", [validate_image_url, validate_sitsi_url])
-def test_valid_sortitoutsi_url(fn) -> None:
-    url = "https://sortitoutsi.net/graphics/submissions/1/queue"
-    assert fn(url) == url
-
-
-@pytest.mark.parametrize("fn", [validate_image_url, validate_sitsi_url])
-def test_valid_cdn_url(fn) -> None:
-    url = "https://sortitoutsi.b-cdn.net/uploads/face/source/123/photo.jpg"
-    assert fn(url) == url
-
-
-@pytest.mark.parametrize("fn", [validate_image_url, validate_sitsi_url])
-def test_non_https_url_raises(fn) -> None:
-    with pytest.raises(ValidationError, match="non-HTTP"):
-        fn("ftp://sortitoutsi.net/file.jpg")
-
-
-@pytest.mark.parametrize("fn", [validate_image_url, validate_sitsi_url])
-def test_external_domain_raises(fn) -> None:
-    with pytest.raises(ValidationError, match="outside sortitoutsi"):
-        fn("https://attacker.example/steal?cookie=1")
-
-
-@pytest.mark.parametrize("fn", [validate_image_url, validate_sitsi_url])
-def test_file_scheme_raises(fn) -> None:
-    with pytest.raises(ValidationError):
-        fn("file:///etc/passwd")
-
-
-# ── get_session ───────────────────────────────────────────────────────────────
-
-
-def test_get_session_sets_cookies() -> None:
-    session = get_session("laravel_session=abc123; remember_web=xyz")
-    assert session.cookies.get("laravel_session", domain="sortitoutsi.net") == "abc123"
-    assert session.cookies.get("remember_web", domain="sortitoutsi.net") == "xyz"
-
-
-def test_get_session_sets_user_agent() -> None:
-    session = get_session("s=x")
-    assert "Mozilla" in session.headers["User-Agent"]
-
-
-def test_get_session_sets_referer() -> None:
-    session = get_session("s=x")
+    assert "Chrome" in session.headers["User-Agent"]
     assert session.headers["Referer"] == BASE_URL
 
 
-def test_get_session_ignores_invalid_cookie_parts() -> None:
-    session = get_session("valid=1; no-equals-sign; also=2")
-    assert session.cookies.get("valid", domain="sortitoutsi.net") == "1"
-    assert session.cookies.get("also", domain="sortitoutsi.net") == "2"
+def test_session_ignores_malformed_segments() -> None:
+    session = get_session("laravel_session=abc; garbage-without-equals; b=2")
+
+    names = {c.name for c in session.cookies}
+    assert names == {"laravel_session", "b"}
 
 
-# ── get_csrf_token ────────────────────────────────────────────────────────────
+def test_session_empty_string_yields_cookieless_session() -> None:
+    session = get_session("")
+
+    assert len(session.cookies) == 0
 
 
-def _mock_session(html: str):
-    resp = MagicMock()
-    resp.text = html
-    resp.raise_for_status = MagicMock()
-    session = MagicMock()
-    session.get.return_value = resp
-    return session
+def test_session_user_agent_override(monkeypatch) -> None:
+    monkeypatch.setenv("SITSI_USER_AGENT", "MyBrowser/9.9")
+    session = get_session("laravel_session=abc")
+    assert session.headers["User-Agent"] == "MyBrowser/9.9"
 
 
-def test_get_csrf_token_from_meta_tag() -> None:
-    html = '<html><head><meta name="csrf-token" content="token123"></head></html>'
-    session = _mock_session(html)
-    token = get_csrf_token(session, "https://sortitoutsi.net/page")
-    assert token == "token123"
+def test_session_default_user_agent(monkeypatch) -> None:
+    monkeypatch.delenv("SITSI_USER_AGENT", raising=False)
+    session = get_session("laravel_session=abc")
+    assert session.headers["User-Agent"] == DEFAULT_USER_AGENT
 
 
-def test_get_csrf_token_from_input_tag() -> None:
-    html = '<html><body><form><input name="_token" value="input_token_456"></form></body></html>'
-    session = _mock_session(html)
-    token = get_csrf_token(session, "https://sortitoutsi.net/page")
-    assert token == "input_token_456"
+def test_session_preserves_cf_clearance_pair() -> None:
+    session = get_session("sortitoutsi_session=abc; cf_clearance=xyz123")
+    names = {c.name for c in session.cookies}
+    assert names == {"sortitoutsi_session", "cf_clearance"}
 
 
-def test_get_csrf_token_prefers_meta_over_input() -> None:
-    html = (
-        '<html><head><meta name="csrf-token" content="meta_token"></head>'
-        '<body><form><input name="_token" value="input_token"></form></body></html>'
-    )
-    session = _mock_session(html)
-    token = get_csrf_token(session, "https://sortitoutsi.net/page")
-    assert token == "meta_token"
+# ---------------------------------------------------------------------------
+# normalize_cookie_string
+# ---------------------------------------------------------------------------
 
 
-def test_get_csrf_token_raises_when_not_found() -> None:
-    html = "<html><body><p>No token here</p></body></html>"
-    session = _mock_session(html)
-    with pytest.raises(ValidationError, match="CSRF token"):
-        get_csrf_token(session, "https://sortitoutsi.net/page")
+def test_normalize_bare_value_gets_session_name() -> None:
+    assert normalize_cookie_string("rawvalue123") == f"{DEFAULT_SESSION_COOKIE_NAME}=rawvalue123"
 
 
-def test_get_csrf_token_rejects_external_url() -> None:
-    session = MagicMock()
-    with pytest.raises(ValidationError, match="outside sortitoutsi"):
-        get_csrf_token(session, "https://evil.example/csrf")
+def test_normalize_keeps_named_pairs() -> None:
+    raw = "sortitoutsi_session=abc; cf_clearance=xyz"
+    assert normalize_cookie_string(raw) == raw
 
 
-# ── get_hidden_form_fields ────────────────────────────────────────────────────
+def test_normalize_strips_wrapping_quotes() -> None:
+    assert normalize_cookie_string('"sortitoutsi_session=abc"') == "sortitoutsi_session=abc"
+    assert normalize_cookie_string("  rawvalue  ") == f"{DEFAULT_SESSION_COOKIE_NAME}=rawvalue"
 
 
-def test_get_hidden_form_fields_extracts_fields() -> None:
-    html = """
-    <form>
-        <input type="hidden" name="_token" value="abc">
-        <input type="hidden" name="user_id" value="42">
-        <input type="text" name="visible" value="skip me">
-    </form>
-    """
-    soup = BeautifulSoup(html, "html.parser")
-    fields = get_hidden_form_fields(soup)
-    assert fields == {"_token": "abc", "user_id": "42"}
+def test_normalize_empty_stays_empty() -> None:
+    assert normalize_cookie_string("") == ""
+    assert normalize_cookie_string("   ") == ""
 
 
-def test_get_hidden_form_fields_empty_when_no_form() -> None:
-    soup = BeautifulSoup("<html><body>no form</body></html>", "html.parser")
-    assert get_hidden_form_fields(soup) == {}
+def test_normalize_bare_value_then_validates() -> None:
+    # A URL-encoded Laravel value ends with %3D (an encoded '=') but has no
+    # literal '=' → treated as a bare value and wrapped with the session name.
+    normalized = normalize_cookie_string("FAKEbareVALUE123%3D")
+    assert normalized == f"{DEFAULT_SESSION_COOKIE_NAME}=FAKEbareVALUE123%3D"
+    assert validate_cookie_string(normalized) == normalized
 
 
-def test_get_hidden_form_fields_empty_value_included() -> None:
-    html = '<form><input type="hidden" name="flag" value=""></form>'
-    soup = BeautifulSoup(html, "html.parser")
-    fields = get_hidden_form_fields(soup)
-    assert fields == {"flag": ""}
+# ---------------------------------------------------------------------------
+# is_cloudflare_challenge
+# ---------------------------------------------------------------------------
 
 
-def test_get_hidden_form_fields_skips_inputs_without_name() -> None:
-    html = '<form><input type="hidden" value="no-name"></form>'
-    soup = BeautifulSoup(html, "html.parser")
-    assert get_hidden_form_fields(soup) == {}
+class _FakeResp:
+    def __init__(self, status_code: int, headers: dict | None = None, text: str = "") -> None:
+        self.status_code = status_code
+        self.headers = headers or {}
+        self.text = text
+
+
+def test_challenge_detected_by_header() -> None:
+    resp = _FakeResp(403, headers={"cf-mitigated": "challenge"}, text="whatever")
+    assert is_cloudflare_challenge(resp)
+
+
+def test_challenge_detected_by_body(sitsi_html) -> None:
+    resp = _FakeResp(403, text=sitsi_html("cloudflare_challenge.html"))
+    assert is_cloudflare_challenge(resp)
+
+
+def test_challenge_503_body() -> None:
+    resp = _FakeResp(503, text="<title>Just a moment...</title>")
+    assert is_cloudflare_challenge(resp)
+
+
+def test_normal_200_is_not_challenge(sitsi_html) -> None:
+    resp = _FakeResp(200, text=sitsi_html("queue_p1.html"))
+    assert not is_cloudflare_challenge(resp)
+
+
+def test_plain_403_without_markers_is_not_challenge() -> None:
+    resp = _FakeResp(403, text="<h1>Forbidden</h1>")
+    assert not is_cloudflare_challenge(resp)
+
+
+# ---------------------------------------------------------------------------
+# validators
+# ---------------------------------------------------------------------------
+
+
+def test_validate_cookie_string_accepts_pairs() -> None:
+    raw = "laravel_session=abc123; remember_web_x=yz"
+    assert validate_cookie_string(raw) == raw
+
+
+def test_validate_cookie_string_rejects_empty() -> None:
+    with pytest.raises(ValidationError):
+        validate_cookie_string("")
+    with pytest.raises(ValidationError):
+        validate_cookie_string("   ")
+
+
+def test_validate_cookie_string_rejects_no_pairs() -> None:
+    with pytest.raises(ValidationError):
+        validate_cookie_string("just a bare token without equals")
+
+
+def test_validate_image_url_allows_all_known_hosts() -> None:
+    for host in ALLOWED_HOSTS:
+        url = f"https://{host}/img.png"
+        assert validate_image_url(url) == url
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://evil.example.com/img.png",
+        "ftp://sortitoutsi.net/img.png",
+        "file:///etc/passwd",
+        "https://sortitoutsi.net.evil.com/img.png",
+    ],
+)
+def test_validate_image_url_rejects(url: str) -> None:
+    with pytest.raises(ValidationError):
+        validate_image_url(url)
+
+
+def test_validate_sitsi_url_same_policy() -> None:
+    assert validate_sitsi_url(f"{BASE_URL}/graphics/submissions/1/queue")
+    with pytest.raises(ValidationError):
+        validate_sitsi_url("https://elsewhere.net/queue")

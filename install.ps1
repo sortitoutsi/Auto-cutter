@@ -76,15 +76,24 @@ if ($UserInstall) {
 
     $VenvPy  = Join-Path $VenvDir "Scripts\python.exe"
     $VenvPip = Join-Path $VenvDir "Scripts\pip.exe"
-    $VenvGui = Join-Path $VenvDir "Scripts\image-cropper.exe"
+    $VenvGui = Join-Path $VenvDir "Scripts\image-cropper-gui.exe"
 
     & $VenvPy -m pip install --upgrade pip --quiet
     Write-Host "Installing image-cropper and dependencies (this can take several minutes — pytorch is large)..."
     & $VenvPy -m pip install $ScriptDir
 
+    # Start Menu shortcut pointing at the windowed exe (no console flash).
+    $GuiExe = Resolve-Path $VenvGui
+    $ShortcutDir = [Environment]::GetFolderPath("Programs")
+    $ShortcutPath = Join-Path $ShortcutDir "Image Cropper.lnk"
+    $WshShell = New-Object -ComObject WScript.Shell
+    $Shortcut = $WshShell.CreateShortcut($ShortcutPath)
+    $Shortcut.TargetPath = $GuiExe
+    $Shortcut.WorkingDirectory = $ScriptDir
+    $Shortcut.Description = "Image Cropper"
+    $Shortcut.Save()
+
     Write-Host ""
-    Write-Host "Done. Launch the GUI with:"
+    Write-Host "Done. Launch 'Image Cropper' from the Start Menu, or run:"
     Write-Host "    $VenvGui"
-    Write-Host "or:"
-    Write-Host "    $VenvPy -m image_cropper"
 }

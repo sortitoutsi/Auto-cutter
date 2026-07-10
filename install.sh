@@ -6,6 +6,7 @@
 #   ./install.sh                 # default: .venv/
 #   ./install.sh /opt/imgcrop    # custom venv location
 #   ./install.sh --user          # install into user site-packages (no venv)
+#   ./install.sh --no-app        # skip building the macOS launcher app
 
 set -euo pipefail
 
@@ -14,12 +15,14 @@ cd "$SCRIPT_DIR"
 
 VENV_DIR=".venv"
 USER_INSTALL=0
+BUILD_APP=1
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --user) USER_INSTALL=1; shift ;;
+        --no-app) BUILD_APP=0; shift ;;
         -h|--help)
-            sed -n '2,9p' "$0" | sed 's/^# \?//'
+            sed -n '2,10p' "$0" | sed 's/^# \?//'
             exit 0 ;;
         *) VENV_DIR="$1"; shift ;;
     esac
@@ -71,4 +74,13 @@ else
     echo "    $VENV_DIR/bin/image-cropper"
     echo "or:"
     echo "    $VENV_DIR/bin/python -m image_cropper"
+
+    # On macOS, also install a double-clickable launcher app.
+    if [[ $BUILD_APP -eq 1 && "$(uname -s)" == "Darwin" ]]; then
+        echo ""
+        ./scripts/make_launcher_app.sh "$VENV_DIR"
+        rm -rf "/Applications/Image Cropper.app"
+        cp -R "dist/Image Cropper.app" "/Applications/Image Cropper.app"
+        echo "Installed launcher: /Applications/Image Cropper.app (no terminal needed)"
+    fi
 fi

@@ -87,8 +87,8 @@ if [[ $SKIP_DOWNLOAD -eq 0 ]]; then
         echo "Export it before running: SITSI_COOKIE='...' ./pipeline.sh" >&2
         exit 1
     fi
-    "$PYTHON" -m image_cropper.pipeline.download_queue
     INPUT_DIR="$SCRIPT_DIR/input"
+    SITSI_INPUT_DIR="$INPUT_DIR" "$PYTHON" -m image_cropper.pipeline.download_queue
 else
     echo ""
     echo "=== Step 1/7: Skipping download, using $INPUT_DIR ==="

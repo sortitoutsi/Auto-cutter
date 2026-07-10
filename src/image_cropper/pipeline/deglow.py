@@ -62,10 +62,42 @@ def build_anchor_map(
     return anchor_rgb, dist
 
 
+def _save_debug(
+    fringe: np.ndarray,
+    dist_to_opaque: np.ndarray,
+    anchor_rgb: np.ndarray,
+    strength: np.ndarray,
+    debug_dir: Path,
+    stem: str,
+) -> None:
+    debug_dir.mkdir(parents=True, exist_ok=True)
+
+    # Fringe mask: white = semi-transparent fringe pixels
+    fringe_img = Image.fromarray((fringe * 255).astype(np.uint8), mode="L")
+    fringe_img.save(debug_dir / f"{stem}_fringe_mask.png")
+
+    # Distance to nearest opaque pixel (clamped to [0, 40], scaled for visibility)
+    dist_vis = np.clip(dist_to_opaque / 40.0 * 255, 0, 255).astype(np.uint8)
+    Image.fromarray(dist_vis, mode="L").save(debug_dir / f"{stem}_distance.png")
+
+    # Strength heatmap: red = high strength, blue = low (no matplotlib needed)
+    s = np.clip(strength, 0.0, 1.0)
+    heat = np.zeros((*s.shape, 3), dtype=np.uint8)
+    heat[..., 0] = (s * 255).astype(np.uint8)          # red channel: high strength
+    heat[..., 2] = ((1.0 - s) * 255).astype(np.uint8)  # blue channel: low strength
+    Image.fromarray(heat, mode="RGB").save(debug_dir / f"{stem}_strength.png")
+
+    # Anchor RGB map
+    anchor_u8 = np.clip(anchor_rgb, 0, 255).astype(np.uint8)
+    Image.fromarray(anchor_u8, mode="RGB").save(debug_dir / f"{stem}_anchor_rgb.png")
+
+
 def deglow_image(
     img: Image.Image,
     strength_scale: float = 1.0,
     radius: int = ANCHOR_RADIUS,
+    debug_dir: Path | None = None,
+    debug_stem: str = "",
 ) -> Image.Image:
     """Apply deglow to a single RGBA image.
 
@@ -93,6 +125,9 @@ def deglow_image(
     strength = STRENGTH_MIN + (STRENGTH_MAX - STRENGTH_MIN) * dark_factor
     strength = np.clip(strength * strength_scale, 0.0, 1.0)
 
+    if debug_dir is not None and debug_stem:
+        _save_debug(fringe, dist_to_opaque, anchor_rgb, strength, debug_dir, debug_stem)
+
     out_rgb = rgb.copy()
     s = strength[..., np.newaxis]
     blended = rgb * (1.0 - s) + anchor_rgb * s
@@ -106,12 +141,19 @@ def deglow_image(
     return Image.fromarray(out, "RGBA")
 
 
-def process_file(src: Path, dst: Path, strength: float, radius: int) -> bool:
+def process_file(
+    src: Path,
+    dst: Path,
+    strength: float,
+    radius: int,
+    debug_dir: Path | None = None,
+) -> bool:
     """Deglow one file. Raises :class:`ValidationError` if input has no alpha."""
     img = Image.open(src)
     if img.mode not in ("RGBA", "LA", "PA"):
         raise ValidationError(f"input has no alpha channel (mode {img.mode}): {src.name}")
-    result = deglow_image(img, strength_scale=strength, radius=radius)
+    result = deglow_image(img, strength_scale=strength, radius=radius,
+                          debug_dir=debug_dir, debug_stem=src.stem)
     dst.parent.mkdir(parents=True, exist_ok=True)
     result.save(dst, format="PNG", optimize=False)
     return True
@@ -135,6 +177,7 @@ def main() -> None:
         help=f"Max fringe radius in px (default: {ANCHOR_RADIUS})",
     )
     p.add_argument("--overwrite", action="store_true")
+    p.add_argument("--debug", action="store_true", help="Save debug images to <output_dir>/debug/")
     args = p.parse_args()
 
     try:
@@ -154,6 +197,7 @@ def main() -> None:
                 sys.exit(0)
             out_dir = Path(args.output) if args.output else src.parent / (src.name + "_dg")
             out_dir.mkdir(parents=True, exist_ok=True)
+            debug_dir = out_dir / "debug" if args.debug else None
             ok = 0
             for f in files:
                 dst = out_dir / (f.stem + ".png")
@@ -161,7 +205,7 @@ def main() -> None:
                     print(f"  skip (exists): {dst.name}")
                     continue
                 try:
-                    process_file(f, dst, args.strength, args.radius)
+                    process_file(f, dst, args.strength, args.radius, debug_dir=debug_dir)
                     print(f"  ok  {f.name} → {dst.name}")
                     ok += 1
                 except ImageCropperError as e:
@@ -176,7 +220,8 @@ def main() -> None:
             if dst.exists() and not args.overwrite:
                 print(f"Output already exists: {dst}  (use --overwrite)")
                 sys.exit(1)
-            process_file(src, dst, args.strength, args.radius)
+            debug_dir = dst.parent / "debug" if args.debug else None
+            process_file(src, dst, args.strength, args.radius, debug_dir=debug_dir)
             print(f"Saved → {dst}")
     except ImageCropperError as e:
         print(f"Error: {e}", file=sys.stderr)

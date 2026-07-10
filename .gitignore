@@ -1,33 +1,57 @@
-# Python virtual environments
-.venv/
-venv_bg/
-
-# Build artefacts
-build/
-dist/
+# --- Python ---
+__pycache__/
+*.py[cod]
 *.egg-info/
 src/*.egg-info/
-__pycache__/
-*.pyc
 
-# Generated outputs (all stages)
+# Virtual environments
+.venv/
+venv_bg/
+.env
+
+# --- Build artefacts ---
+build/
+dist/
+
+# --- Tool caches & coverage ---
+.mypy_cache/
+.pytest_cache/
+.ruff_cache/
+.coverage
+coverage.xml
+htmlcov/
+
+# --- Generated pipeline outputs (all stages) ---
 output/
 input/
 tmp_pipeline/
 cropped/
 output_transparent/
 
+# Local sample images (real downloads kept out of the repo and out of
+# `make benchmark`, which iterates benchmarks/golden/)
+benchmarks/local_samples/
+benchmarks/results-ci.json
+
 # A/B testing artefacts
 ab_testing/
 
-# ML model weights at project root (legacy; new layout uses src/image_cropper/data/
-# for the bundled one, and ~/.cache for downloaded ones).
+# --- ML model weights at project root (legacy; new layout uses
+# src/image_cropper/data/ for the bundled one, ~/.cache for downloaded ones) ---
 /face_landmarker.task
 /face_detector.tflite
 /shape_predictor_68_face_landmarks.dat
 
-# Claude Code settings
+# --- Editors & IDEs ---
+.idea/
+.vscode/
+
+# --- Claude Code settings ---
 .claude/
 
-# macOS
+# Local roadmaps (not tracked in repo)
+roadmaps/
+
+# --- OS junk ---
 .DS_Store
+Thumbs.db
